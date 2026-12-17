@@ -56,7 +56,8 @@ again, `--since`/`--until` narrow the period.
 ```
 data/
   raw/          downloads exactly as the sources sent them
-  processed/    prices, weather, rates and hourly tables (Parquet)
+  processed/    prices, weather, rates and hourly tables (Parquet), and weather_rejected:
+                values no weather can have, emptied at build and listed by `uapf check`
   manifest.json SHA-256, size, time and request of every file
   packs/        archives made by `uapf pack`
 ```
@@ -69,6 +70,9 @@ file with its manifest entry, so a file cut short by a power failure is reported
 ```bash
 make check    # ruff format and lint, mypy --strict, pytest with branch coverage
 ```
+
+pytest loads only the plugins named in `pyproject.toml`, so a ROS 2 workspace sourced in the same
+shell, which puts its own pytest plugins on `PYTHONPATH`, does not change the run.
 
 The tests run against recorded answers in the sources' own formats (ENTSO-E XML, Open-Meteo and
 NBU JSON); nothing in the test suite touches the network. See [ARCHITECTURE.md](ARCHITECTURE.md)

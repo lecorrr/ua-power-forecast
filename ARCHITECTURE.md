@@ -14,7 +14,7 @@
 | `sources.nbu` | Official euro rate | same |
 | `days` | Kyiv delivery days: weekends, holidays, martial law, 23- and 25-hour days | `contracts` |
 | `caps` | The price cap table and its lookup | `errors` |
-| `checks` | Findings about files and tables | `store` |
+| `checks` | Findings about files and tables | `contracts`, `store` |
 | `dataset` | The hourly table that notebooks and models start from | `caps`, `days`, `contracts` |
 | `cli` | The `uapf` command; wires sources, store and checks | everything |
 
@@ -25,7 +25,7 @@ it runs on recorded data in the tests.
 
 ```
 ENTSO-E A44 XML ─┐
-Open-Meteo JSON ─┼─ fetch ─▶ data/raw/… + manifest ─ build ─▶ processed/{prices,weather,rates}
+Open-Meteo JSON ─┼─ fetch ─▶ data/raw/… + manifest ─ build ─▶ processed/{prices,weather,weather_rejected,rates}
 NBU JSON ────────┘                                              │
                                      days + caps ───────────────┴─▶ processed/hourly
 ```
@@ -43,6 +43,11 @@ NBU JSON ────────┘                                            
 - **Fail loudly.** Two different prices for one point, two currencies in one hour, a neighbour price
   outside euros or an Open-Meteo answer not in GMT stop the build. Gaps and incomplete hours are
   reported by `uapf check` as warnings, since real data has them.
+- **Impossible weather is emptied, not hidden.** A value outside the physical limits in
+  `contracts.WEATHER_LIMITS` (an hourly radiation of 5,710 W/m2 has come from the forecast
+  archive) becomes empty in the weather table, and the original goes to `weather_rejected`, which
+  `uapf check` lists with its hour. Empty values are reported with the hours they cover; locations
+  that miss exactly the same hours, as they do when the archive itself has a gap, share one line.
 - **Unknown stays unknown.** The cap table covers only periods with a cited decision; elsewhere the
   caps are NaN. A Ukrainian price published in euros is converted with the NBU rate of its Kyiv
   date and the published currency is kept next to it.

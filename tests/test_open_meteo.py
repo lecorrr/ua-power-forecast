@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import pytest
 import requests
 import responses
 from helpers import SleepLog, fixture_bytes
 
-from ua_power_forecast.contracts import LOCATIONS, Location
+from ua_power_forecast.contracts import LOCATIONS, WEATHER_LIMITS, WEATHER_VARIABLES, Location
 from ua_power_forecast.errors import SourceError
 from ua_power_forecast.periods import Period
 from ua_power_forecast.sources import open_meteo
@@ -174,14 +175,56 @@ def test_build_weather_reads_every_stored_answer(store: DataStore) -> None:
     store.write_raw("open-meteo/actual/kyiv/2026-03.json", ACTUAL, "open-meteo", {})
     store.write_raw("open-meteo/forecast/odesa/2026-03.json", FORECAST, "open-meteo", {})
 
-    weather = open_meteo.build_weather(store)
+    weather, rejected = open_meteo.build_weather(store)
 
     assert set(weather["location"]) == {"kyiv", "odesa"}
     assert len(weather) == 4 * 3 + 8 * 3
+    assert rejected.empty
 
 
 def test_build_weather_with_nothing_stored_is_empty(store: DataStore) -> None:
-    assert open_meteo.build_weather(store).empty
+    weather, rejected = open_meteo.build_weather(store)
+
+    assert weather.empty
+    assert rejected.empty
+
+
+def test_every_weather_variable_has_physical_limits() -> None:
+    assert set(WEATHER_LIMITS) == set(WEATHER_VARIABLES)
+    assert all(low < high for low, high in WEATHER_LIMITS.values())
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "impossible"),
+    [
+        ("shortwave_radiation", 5710.0, True),
+        ("shortwave_radiation", -0.5, True),
+        ("shortwave_radiation", 1500.0, False),
+        ("cloud_cover", 101.0, True),
+        ("cloud_cover", 0.0, False),
+        ("temperature_2m", -51.0, True),
+        ("wind_speed_100m", 80.0, True),
+        ("snow_depth", 1e6, False),
+    ],
+)
+def test_impossible_values_are_emptied_and_kept_aside(
+    variable: str, value: float, impossible: bool
+) -> None:
+    weather = pd.DataFrame(
+        {
+            "location": "lviv",
+            "time_utc": pd.date_range("2025-06-12T10:00Z", periods=2, freq="h"),
+            "variable": variable,
+            "kind": "forecast_d1",
+            "value": [value, np.nan],
+        }
+    )
+
+    cleaned, rejected = open_meteo.remove_impossible(weather)
+
+    assert cleaned["value"].isna().tolist() == [impossible, True]
+    assert rejected["value"].tolist() == ([value] if impossible else [])
+    assert list(rejected.columns) == list(weather.columns)
 
 
 def test_the_points_cover_six_distinct_places() -> None:

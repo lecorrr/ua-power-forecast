@@ -61,7 +61,17 @@ ignore_missing_imports = true
 follow_untyped_imports = true
 
 [tool.pytest.ini_options]
-addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+# Plugins are named here rather than discovered: a sourced ROS 2 workspace puts its own pytest
+# plugins on PYTHONPATH, and pytest would otherwise try to load them into this environment.
+addopts = [
+    "--import-mode=importlib",
+    "--strict-markers",
+    "--strict-config",
+    "-ra",
+    "--disable-plugin-autoload",
+    "-p", "pytest_cov",
+    "-p", "hypothesispytest",
+]
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
 filterwarnings = ["error"]

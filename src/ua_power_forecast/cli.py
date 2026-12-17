@@ -33,7 +33,7 @@ from ua_power_forecast.store import DataStore
 
 log = logging.getLogger("ua_power_forecast")
 TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
-TABLES = ("prices", "weather", "rates", "hourly")
+TABLES = ("prices", "weather", "weather_rejected", "rates", "hourly")
 
 
 @dataclass
@@ -161,13 +161,14 @@ def _build(args: argparse.Namespace, store: DataStore) -> int:
     caps = load_caps(args.caps)
     zones = [zone for zone in PRICE_ZONES if store.raw_keys(f"{entsoe.SOURCE}/{zone}")]
     prices = entsoe.build_prices(store, zones)
-    weather = open_meteo.build_weather(store)
+    weather, rejected = open_meteo.build_weather(store)
     rates = nbu.build_rates(store)
     hourly = build_dataset(prices, weather, rates, caps)
-    for name, table in zip(TABLES, (prices, weather, rates, hourly), strict=True):
+    for name, table in zip(TABLES, (prices, weather, rejected, rates, hourly), strict=True):
         store.write_table(name, table)
     print(f"prices:  {_span(prices, 'hour_utc')}")
-    print(f"weather: {_span(weather, 'time_utc')}")
+    emptied = f"; {len(rejected)} impossible values emptied" if len(rejected) else ""
+    print(f"weather: {_span(weather, 'time_utc')}{emptied}")
     print(f"rates:   {_span(rates.assign(date=pd.to_datetime(rates['date'])), 'date')}")
     print(f"hourly:  {_span(hourly, 'hour_utc')}")
     return 0
@@ -180,6 +181,7 @@ def _check(store: DataStore) -> int:
         empty = pd.DataFrame()
         findings += checks.check_prices(tables.get("prices", empty))
         findings += checks.check_weather(tables.get("weather", empty))
+        findings += checks.check_weather_rejected(tables.get("weather_rejected", empty))
         findings += checks.check_rates(tables.get("rates", empty))
         findings += checks.check_dataset(tables.get("hourly", empty))
     for finding in findings:

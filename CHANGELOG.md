@@ -7,6 +7,10 @@
   martial-law holidays and 23- and 25-hour days; NEURC price caps with cited sources.
 - `uapf fetch`, `build`, `check` and `pack`; incremental downloads that keep settled months.
 - A data folder written atomically, with a SHA-256 manifest that `uapf check` verifies.
-- Checks for duplicates, gaps, incomplete hours, currency changes, impossible weather values,
-  rate gaps and jumps, and prices outside known caps.
+- Checks for duplicates, gaps, incomplete hours, currency changes, rate gaps and jumps, and
+  prices outside known caps. Empty weather values are reported with the gaps they form, once for
+  all locations that share them.
+- Impossible weather values are emptied at build and kept in `weather_rejected` for the check to
+  list, so one glitch in the source does not fail `uapf check`.
+- pytest loads only its named plugins, so the suite also runs in a shell with ROS 2 sourced.
 - CI with ruff, mypy --strict and pytest with branch coverage.

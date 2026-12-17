@@ -49,6 +49,14 @@ WEATHER_VARIABLES: tuple[str, ...] = (
     "shortwave_radiation",
     "wind_speed_100m",
 )
+# The values each variable can physically take, in the units above. Anything outside is a glitch
+# in the source: the build empties it and keeps the original aside for `uapf check` to report.
+WEATHER_LIMITS: dict[str, tuple[float, float]] = {
+    "temperature_2m": (-50.0, 55.0),
+    "cloud_cover": (0.0, 100.0),
+    "shortwave_radiation": (0.0, 1500.0),
+    "wind_speed_100m": (0.0, 75.0),
+}
 # Forecast lead times in days, from Open-Meteo's archive of previous model runs.
 FORECAST_LEAD_DAYS: tuple[int, ...] = (1, 2)
 

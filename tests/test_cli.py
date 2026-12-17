@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import tarfile
 from datetime import date
@@ -103,6 +104,30 @@ def test_fetch_build_check_and_pack_end_to_end(
     (pack,) = store.packs_dir.glob("*.tar.gz")
     with tarfile.open(pack) as archive:
         assert "processed/hourly.parquet" in archive.getnames()
+
+
+def test_an_impossible_weather_value_is_emptied_and_reported_not_fatal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    document = json.loads(fixture_bytes("open_meteo/forecast.json"))
+    document["hourly"]["shortwave_radiation_previous_day1"][1] = 5710.0
+    store = DataStore(tmp_path / "data")
+    key = "open-meteo/forecast/lviv/2026-03.json"
+    store.write_raw(key, json.dumps(document).encode(), "open-meteo", {})
+
+    assert run(store.root, "build") == 0
+    assert run(store.root, "check") == 0
+
+    out = capsys.readouterr().out
+    assert "1 impossible values emptied" in out.splitlines()[1]
+    assert (
+        "WARNING weather lviv forecast_d1 shortwave_radiation: 1 impossible values emptied "
+        "(allowed 0..1500): 5710 at 2026-03-28 23:00 UTC"
+    ) in out
+    weather = store.read_table("weather")
+    radiation = weather[weather["variable"] == "shortwave_radiation"]
+    assert radiation["value"].max() <= 1500
+    assert store.read_table("weather_rejected")["value"].tolist() == [5710.0]
 
 
 def test_check_fails_on_a_damaged_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -93,8 +93,76 @@ def test_weather_gaps_empty_values_and_impossible_values_are_found() -> None:
     assert [(f.level, f.area, f.message.split(":")[0]) for f in findings] == [
         ("error", "weather kyiv actual shortwave_radiation", "1 values outside 0..1500"),
         ("warning", "weather kyiv actual temperature_2m", "1 hours missing"),
-        ("warning", "weather kyiv actual temperature_2m", "20.0% of values are empty"),
+        ("warning", "weather actual temperature_2m", "20.0% of values are empty at kyiv"),
     ]
+
+
+def wind(location: str, empty: list[int]) -> pd.DataFrame:
+    """200 hours of a forecast series for one location, with the given positions empty."""
+    values = np.ones(200)
+    values[empty] = np.nan
+    return pd.DataFrame(
+        {
+            "location": location,
+            "time_utc": pd.date_range("2026-03-01T00:00Z", periods=200, freq="h"),
+            "variable": "wind_speed_100m",
+            "kind": "forecast_d1",
+            "value": values,
+        }
+    )
+
+
+SOURCE_GAPS = [10, 11, 12, *range(100, 150)]
+
+
+def test_empty_hours_shared_by_locations_are_reported_once_with_their_gaps() -> None:
+    frame = pd.concat(
+        [wind("kyiv", SOURCE_GAPS), wind("lviv", SOURCE_GAPS), wind("odesa", [*SOURCE_GAPS, 190])],
+        ignore_index=True,
+    )
+
+    shared, odesa = checks.check_weather(frame)
+
+    assert shared.area == odesa.area == "weather forecast_d1 wind_speed_100m"
+    assert shared.message.startswith("26.5% of values are empty at kyiv, lviv: 53 hours in 2 gaps")
+    longest = shared.message.index("2026-03-05 04:00 to 2026-03-07 05:00 (50 h)")
+    assert longest < shared.message.index("2026-03-01 10:00 to 12:00 (3 h)")
+    assert odesa.message.startswith("27.0% of values are empty at odesa: 54 hours in 3 gaps")
+    assert odesa.message.endswith("2026-03-08 22:00 UTC")
+
+
+def test_a_gap_at_every_location_names_them_all_at_once() -> None:
+    frame = pd.concat([wind("kyiv", SOURCE_GAPS), wind("lviv", SOURCE_GAPS)], ignore_index=True)
+
+    (finding,) = checks.check_weather(frame)
+
+    assert "of values are empty at all 2 locations" in finding.message
+
+
+def test_rejected_weather_values_are_warnings_naming_value_and_hour() -> None:
+    rejected = pd.DataFrame(
+        {
+            "location": "lviv",
+            "time_utc": [pd.Timestamp("2025-06-12T10:00Z")],
+            "variable": "shortwave_radiation",
+            "kind": "forecast_d1",
+            "value": [5710.0],
+        }
+    )
+
+    (finding,) = checks.check_weather_rejected(rejected)
+
+    assert (finding.level, finding.area) == (
+        "warning",
+        "weather lviv forecast_d1 shortwave_radiation",
+    )
+    assert finding.message == (
+        "1 impossible values emptied (allowed 0..1500): 5710 at 2025-06-12 10:00 UTC"
+    )
+
+
+def test_no_rejected_weather_values_means_no_findings() -> None:
+    assert checks.check_weather_rejected(pd.DataFrame()) == []
 
 
 def test_rate_gaps_and_jumps_are_warnings() -> None:

@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from typing import NamedTuple
 
 import pandas as pd
 import requests
@@ -23,6 +24,7 @@ from ua_power_forecast.contracts import (
     FORECAST_LEAD_DAYS,
     WEATHER_COLUMNS,
     WEATHER_FORECAST_START,
+    WEATHER_LIMITS,
     WEATHER_VARIABLES,
     Location,
     forecast_kind,
@@ -208,16 +210,38 @@ def parse_hourly(content: bytes, location: str) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def build_weather(store: DataStore) -> pd.DataFrame:
+class WeatherTables(NamedTuple):
+    """The weather table and the impossible values the build took out of it."""
+
+    weather: pd.DataFrame
+    rejected: pd.DataFrame
+
+
+def remove_impossible(weather: pd.DataFrame) -> WeatherTables:
+    """Empty the values no weather can have, keeping the originals aside.
+
+    The previous-runs archive has rare glitches, such as an hourly radiation of 5,710 W/m2.
+    Emptied, such a value counts as missing instead of reaching a model.
+    """
+    limits = pd.DataFrame.from_dict(WEATHER_LIMITS, orient="index", columns=["low", "high"])
+    values = weather["value"]
+    impossible = (values < weather["variable"].map(limits["low"])) | (
+        values > weather["variable"].map(limits["high"])
+    )
+    rejected = weather.loc[impossible].reset_index(drop=True)
+    return WeatherTables(weather.assign(value=values.mask(impossible)), rejected)
+
+
+def build_weather(store: DataStore) -> WeatherTables:
     frames = []
     for key in store.raw_keys(SOURCE):
         location = key.split("/")[2]
         frames.append(parse_hourly(store.read_raw(key), location))
     if not frames:
-        return pd.DataFrame(columns=list(WEATHER_COLUMNS))
+        empty = pd.DataFrame(columns=list(WEATHER_COLUMNS))
+        return WeatherTables(empty, empty.copy())
     weather = pd.concat(frames, ignore_index=True).drop_duplicates(
         subset=["location", "time_utc", "variable", "kind"], keep="last"
     )
-    return weather.sort_values(["location", "variable", "kind", "time_utc"], ignore_index=True)[
-        list(WEATHER_COLUMNS)
-    ]
+    ordered = weather.sort_values(["location", "variable", "kind", "time_utc"], ignore_index=True)
+    return remove_impossible(ordered[list(WEATHER_COLUMNS)])

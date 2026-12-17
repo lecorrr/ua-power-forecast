@@ -1,8 +1,8 @@
 """Data checks: what is missing, duplicated, out of range or inconsistent, as readable findings.
 
 Errors mean a table cannot be trusted (duplicates, impossible values, files that no longer match
-the manifest). Warnings describe the data honestly (gaps, incomplete hours, currency changes) so
-the notebooks and models can deal with them on purpose.
+the manifest). Warnings describe the data honestly (gaps, incomplete hours, currency changes,
+values the build emptied as impossible) so the notebooks and models can deal with them on purpose.
 """
 
 from __future__ import annotations
@@ -13,15 +13,9 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from ua_power_forecast.contracts import WEATHER_LIMITS
 from ua_power_forecast.store import DataStore
 
-# Physically possible values for the weather variables in the units requested.
-WEATHER_LIMITS: dict[str, tuple[float, float]] = {
-    "temperature_2m": (-50.0, 55.0),
-    "cloud_cover": (0.0, 100.0),
-    "shortwave_radiation": (0.0, 1500.0),
-    "wind_speed_100m": (0.0, 75.0),
-}
 MAX_RATE_GAP_DAYS = 5
 MAX_RATE_DAILY_CHANGE = 0.10
 MAX_MISSING_SHARE = 0.01
@@ -104,10 +98,64 @@ def check_prices(prices: pd.DataFrame) -> list[Finding]:
     return findings
 
 
-def check_weather(weather: pd.DataFrame) -> list[Finding]:
+def _hour_runs(hours: pd.DatetimeIndex) -> list[tuple[pd.Timestamp, pd.Timestamp, int]]:
+    """Consecutive hours as (first, last, count), longest first."""
+    ordered = pd.Series(hours.sort_values())
+    run_ids = (ordered.diff() != pd.Timedelta(hours=1)).cumsum()
+    runs = ordered.groupby(run_ids).agg(["min", "max", "size"])
+    runs = runs.sort_values("size", ascending=False, kind="stable")
+    return [(first, last, int(size)) for first, last, size in runs.itertuples(index=False)]
+
+
+def _run_text(first: pd.Timestamp, last: pd.Timestamp, size: int) -> str:
+    if size == 1:
+        return f"{first:%Y-%m-%d %H:%M}"
+    end = f"{last:%H:%M}" if first.date() == last.date() else f"{last:%Y-%m-%d %H:%M}"
+    return f"{first:%Y-%m-%d %H:%M} to {end} ({size} h)"
+
+
+def _describe_gaps(hours: pd.DatetimeIndex) -> str:
+    runs = _hour_runs(hours)
+    longest = "; ".join(_run_text(*run) for run in runs[:SHOWN])
+    return f"{len(hours)} hours in {len(runs)} gaps, longest {longest} UTC"
+
+
+def _empty_values(weather: pd.DataFrame) -> list[Finding]:
+    """Series with too many empty values, grouped by the hours they miss.
+
+    A gap in the source's archive empties every location at once, so locations with exactly the
+    same empty hours share one finding.
+    """
     findings: list[Finding] = []
+    for (kind, variable), frame in weather.groupby(["kind", "variable"]):
+        groups: dict[tuple[int, tuple[pd.Timestamp, ...]], list[str]] = {}
+        for location, series in frame.groupby("location"):
+            empty = series["value"].isna()
+            if empty.mean() > MAX_MISSING_SHARE:
+                hours = tuple(series.loc[empty, "time_utc"].sort_values())
+                groups.setdefault((len(series), hours), []).append(str(location))
+        every = frame["location"].nunique()
+        for (rows, hours), locations in groups.items():
+            where = (
+                f"all {every} locations"
+                if every > 1 and len(locations) == every
+                else ", ".join(locations)
+            )
+            findings.append(
+                Finding(
+                    "warning",
+                    f"weather {kind} {variable}",
+                    f"{len(hours) / rows:.1%} of values are empty at {where}: "
+                    f"{_describe_gaps(pd.DatetimeIndex(hours))}",
+                )
+            )
+    return findings
+
+
+def check_weather(weather: pd.DataFrame) -> list[Finding]:
     if weather.empty:
         return [Finding("warning", "weather", "no weather has been built yet")]
+    findings: list[Finding] = []
     for (location, kind, variable), frame in weather.groupby(["location", "kind", "variable"]):
         area = f"weather {location} {kind} {variable}"
         missing = _missing_hours(frame["time_utc"])
@@ -116,9 +164,6 @@ def check_weather(weather: pd.DataFrame) -> list[Finding]:
                 Finding("warning", area, f"{len(missing)} hours missing: {_examples(missing)}")
             )
         values = frame["value"]
-        share = float(values.isna().mean())
-        if share > MAX_MISSING_SHARE:
-            findings.append(Finding("warning", area, f"{share:.1%} of values are empty"))
         low, high = WEATHER_LIMITS.get(str(variable), (-np.inf, np.inf))
         outside = values[(values < low) | (values > high)]
         if len(outside):
@@ -129,6 +174,30 @@ def check_weather(weather: pd.DataFrame) -> list[Finding]:
                     f"{len(outside)} values outside {low:g}..{high:g}: {_examples(outside)}",
                 )
             )
+    return findings + _empty_values(weather)
+
+
+def check_weather_rejected(rejected: pd.DataFrame) -> list[Finding]:
+    """Values the build emptied because no weather can have them: glitches in the source."""
+    findings: list[Finding] = []
+    if rejected.empty:
+        return findings
+    for (location, kind, variable), frame in rejected.groupby(["location", "kind", "variable"]):
+        low, high = WEATHER_LIMITS[str(variable)]
+        values = pd.Index(
+            [
+                f"{value:g} at {time:%Y-%m-%d %H:%M} UTC"
+                for time, value in zip(frame["time_utc"], frame["value"], strict=True)
+            ]
+        )
+        findings.append(
+            Finding(
+                "warning",
+                f"weather {location} {kind} {variable}",
+                f"{len(frame)} impossible values emptied (allowed {low:g}..{high:g}): "
+                f"{_examples(values)}",
+            )
+        )
     return findings
 
 
