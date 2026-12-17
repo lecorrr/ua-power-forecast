@@ -13,4 +13,9 @@
 - Impossible weather values are emptied at build and kept in `weather_rejected` for the check to
   list, so one glitch in the source does not fail `uapf check`.
 - pytest loads only its named plugins, so the suite also runs in a shell with ROS 2 sourced.
+- Price caps from January 2023 by hour of the day, from nine NEURC decisions, dated by delivery
+  day.
+- Weather series start at their first value, so the months before Open-Meteo's forecast archive
+  begins are not reported as gaps.
+- Ctrl+C prints one line and exits with 130; ending the token prompt without a token is explained.
 - CI with ruff, mypy --strict and pytest with branch coverage.

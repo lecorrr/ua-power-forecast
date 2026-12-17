@@ -58,7 +58,10 @@ def ask_token() -> str:
         raise ConfigError(
             f"set {TOKEN_VARIABLE} or run the command in a terminal to be asked for the token"
         )
-    return getpass.getpass("ENTSO-E security token (not shown): ")
+    try:
+        return getpass.getpass("ENTSO-E security token (not shown): ")
+    except EOFError:
+        raise ConfigError("no token was entered") from None
 
 
 def default_services() -> Services:
@@ -210,6 +213,10 @@ def run(argv: Sequence[str] | None = None, services: Services | None = None) -> 
     except UapfError as error:
         print(f"uapf: {error}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        # Ctrl+C is the user's choice, not a failure: one line, and the shell's code for SIGINT.
+        print("\nuapf: cancelled", file=sys.stderr)
+        return 130
 
 
 def main() -> None:

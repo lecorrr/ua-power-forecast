@@ -189,6 +189,36 @@ def test_build_weather_with_nothing_stored_is_empty(store: DataStore) -> None:
     assert rejected.empty
 
 
+def test_series_start_at_their_first_value_and_keep_later_gaps() -> None:
+    hours = pd.date_range("2024-01-19T09:00Z", periods=5, freq="h")
+
+    def series(variable: str, values: list[float]) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                "location": "kyiv",
+                "time_utc": hours,
+                "variable": variable,
+                "kind": "forecast_d1",
+                "value": values,
+            }
+        )
+
+    weather = pd.concat(
+        [
+            series("temperature_2m", [np.nan, np.nan, 1.0, np.nan, 2.0]),
+            series("cloud_cover", [np.nan] * 5),
+        ],
+        ignore_index=True,
+    )
+
+    trimmed = open_meteo.drop_leading_empty(weather)
+
+    temperature = trimmed[trimmed["variable"] == "temperature_2m"]
+    assert temperature["time_utc"].tolist() == list(hours[2:])
+    assert temperature["value"].isna().tolist() == [False, True, False]
+    assert (trimmed["variable"] == "cloud_cover").sum() == 5
+
+
 def test_every_weather_variable_has_physical_limits() -> None:
     assert set(WEATHER_LIMITS) == set(WEATHER_VARIABLES)
     assert all(low < high for low, high in WEATHER_LIMITS.values())

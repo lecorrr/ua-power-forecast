@@ -20,10 +20,10 @@ The project is built in seven parts. This release holds the first: the data.
 | Source | What | From | Access |
 |---|---|---|---|
 | [ENTSO-E Transparency Platform](https://transparency.entsoe.eu/) | Day-ahead prices for Ukraine (UA_IPS) and its neighbours HU, PL, SK, RO | 2023 | Free security token |
-| [Open-Meteo](https://open-meteo.com/) | Actual weather (reanalysis) and archived forecasts made one and two days ahead, at six points | 2023 / 2024 | Free for non-commercial use |
+| [Open-Meteo](https://open-meteo.com/) | Actual weather (reanalysis) and archived forecasts made one and two days ahead, at six points | 2023; forecasts 19 Jan 2024 (wind at 100 m 16 Feb 2024) | Free for non-commercial use |
 | [National Bank of Ukraine](https://bank.gov.ua/en/open-data/api-dev) | Official euro rate | 2023 | Open |
 | [`holidays`](https://github.com/vacanza/holidays) | Public holidays, including those that are working days under martial law | | Package |
-| NEURC decisions | Price caps on the day-ahead market, one cited source per row | partial | `src/ua_power_forecast/data/price_caps.csv` |
+| NEURC decisions | Price caps on the day-ahead market by hour of the day, one cited source per row | 2023 | `src/ua_power_forecast/data/price_caps.csv` |
 
 Raw data is downloaded to your own `data/` folder and never committed: ENTSO-E's re-use terms
 apply to it, and Open-Meteo's data is licensed under CC BY 4.0 (weather data by Open-Meteo.com).

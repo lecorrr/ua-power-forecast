@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 from ua_power_forecast.caps import FIELDS, caps_for, load_caps
+from ua_power_forecast.contracts import PRICE_HISTORY_START
 from ua_power_forecast.days import build_calendar, hours_in_day
 from ua_power_forecast.errors import ConfigError
 
@@ -44,17 +45,67 @@ def test_a_calendar_that_ends_before_it_starts_is_refused() -> None:
         build_calendar(date(2026, 3, 2), date(2026, 3, 1))
 
 
-def test_the_shipped_caps_cite_their_sources_and_leave_unknown_periods_empty() -> None:
+def test_the_shipped_caps_give_a_maximum_for_every_hour_since_the_price_history_starts() -> None:
     rules = load_caps()
-    local = pd.Series([date(2025, 1, 15), date(2026, 5, 1), date(2026, 10, 30), date(2026, 11, 2)])
+    days = pd.date_range(PRICE_HISTORY_START, "2027-12-31", freq="D").date
+    local_dates = pd.Series([day for day in days for _ in range(24)])
 
-    caps = caps_for(rules, local, pd.Series([19, 0, 23, 12]))
+    caps = caps_for(rules, local_dates, pd.Series(list(range(24)) * len(days)))
 
+    assert caps["cap_max_uah"].notna().all()
     assert all(rule.source.startswith("https://") for rule in rules)
-    assert caps["cap_max_uah"].tolist()[1:] == [15000.0, 15000.0, 15000.0]
-    assert caps["cap_min_uah"].tolist()[1:3] == [10.0, 10.0]
-    assert pd.isna(caps["cap_max_uah"].iloc[0])
-    assert pd.isna(caps["cap_min_uah"].iloc[3])
+    before = caps_for(rules, pd.Series([PRICE_HISTORY_START - timedelta(days=1)]), pd.Series([12]))
+    assert before.isna().all(axis=None)
+
+
+# A decision takes effect on the day of an auction and applies from the next delivery day; these
+# are the first and last delivery days around each change.
+@pytest.mark.parametrize(
+    ("day", "hour", "maximum"),
+    [
+        (date(2023, 6, 30), 19, 4000.0),
+        (date(2023, 7, 1), 19, 7200.0),
+        (date(2023, 11, 30), 17, 5600.0),
+        (date(2023, 12, 1), 17, 7500.0),
+        (date(2024, 5, 31), 23, 3000.0),
+        (date(2024, 6, 1), 23, 6900.0),
+        (date(2024, 12, 15), 12, 5600.0),
+        (date(2025, 7, 31), 18, 9000.0),
+        (date(2025, 8, 1), 18, 15000.0),
+        (date(2026, 1, 17), 3, 5600.0),
+        (date(2026, 1, 18), 3, 15000.0),
+        (date(2026, 3, 31), 3, 15000.0),
+        (date(2026, 4, 1), 3, 5600.0),
+        (date(2026, 5, 1), 3, 15000.0),
+        (date(2026, 11, 1), 3, 15000.0),
+    ],
+)
+def test_each_cap_change_applies_from_its_delivery_day(
+    day: date, hour: int, maximum: float
+) -> None:
+    caps = caps_for(load_caps(), pd.Series([day]), pd.Series([hour]))
+
+    assert caps["cap_max_uah"].iloc[0] == maximum
+
+
+@pytest.mark.parametrize(
+    ("day", "minimum"),
+    [
+        (date(2023, 3, 15), None),
+        (date(2023, 7, 1), 10.0),
+        (date(2026, 10, 31), 10.0),
+        (date(2026, 11, 1), None),
+    ],
+)
+def test_the_minimum_is_empty_where_none_is_confirmed_or_set(
+    day: date, minimum: float | None
+) -> None:
+    caps = caps_for(load_caps(), pd.Series([day]), pd.Series([12]))
+
+    if minimum is None:
+        assert pd.isna(caps["cap_min_uah"].iloc[0])
+    else:
+        assert caps["cap_min_uah"].iloc[0] == minimum
 
 
 def _write_caps(path: Path, *rows: str) -> Path:

@@ -169,6 +169,33 @@ def test_the_token_is_asked_for_without_echo_in_a_terminal(monkeypatch: pytest.M
     assert cli.ask_token() == "typed"
 
 
+def test_ending_the_token_prompt_without_a_token_is_explained(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def end_of_input(prompt: str) -> str:
+        raise EOFError
+
+    monkeypatch.delenv(cli.TOKEN_VARIABLE, raising=False)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("getpass.getpass", end_of_input)
+
+    with pytest.raises(ConfigError, match="no token was entered"):
+        cli.ask_token()
+
+
+def test_cancelling_prints_one_line_and_exits_130(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def cancel() -> str:
+        raise KeyboardInterrupt
+
+    fakes = services()
+    fakes.token = cancel
+
+    assert run(tmp_path / "data", "fetch", "prices", fakes=fakes) == 130
+    assert capsys.readouterr().err.strip() == "uapf: cancelled"
+
+
 @pytest.mark.parametrize(
     "args",
     [

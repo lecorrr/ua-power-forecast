@@ -65,7 +65,9 @@ def test_neighbours_weather_and_calendar_are_joined_by_hour(dataset: pd.DataFram
     assert "temperature_2m__forecast_d2" in dataset.columns
     assert dataset["is_weekend"].all()
     assert dataset["is_day_off"].all()
-    assert dataset["cap_max_uah"].isna().all()  # March 2026 is not covered by the cap table yet
+    # Resolution No. 70: one maximum for all hours from 18 January to 31 March 2026.
+    assert (dataset["cap_max_uah"] == 15000.0).all()
+    assert (dataset["cap_min_uah"] == 10.0).all()
 
 
 def test_missing_hours_become_rows_without_a_price() -> None:

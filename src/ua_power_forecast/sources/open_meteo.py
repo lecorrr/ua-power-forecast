@@ -232,6 +232,23 @@ def remove_impossible(weather: pd.DataFrame) -> WeatherTables:
     return WeatherTables(weather.assign(value=values.mask(impossible)), rejected)
 
 
+def drop_leading_empty(weather: pd.DataFrame) -> pd.DataFrame:
+    """Start each series at its first value.
+
+    Hours before a source's archive begins are not gaps: the forecast archive starts in mid-January
+    2024 and wind at 100 m a month later. A series with no value at all is kept whole, so that
+    `uapf check` reports it.
+    """
+    keys = ["location", "kind", "variable"]
+    weather = weather.reset_index(drop=True)
+    first_value = (
+        weather.loc[weather["value"].notna()].groupby(keys)["time_utc"].min().rename("first_value")
+    )
+    starts = weather.join(first_value, on=keys)["first_value"]
+    keep = starts.isna() | (weather["time_utc"] >= starts)
+    return weather.loc[keep].reset_index(drop=True)
+
+
 def build_weather(store: DataStore) -> WeatherTables:
     frames = []
     for key in store.raw_keys(SOURCE):
@@ -244,4 +261,5 @@ def build_weather(store: DataStore) -> WeatherTables:
         subset=["location", "time_utc", "variable", "kind"], keep="last"
     )
     ordered = weather.sort_values(["location", "variable", "kind", "time_utc"], ignore_index=True)
-    return remove_impossible(ordered[list(WEATHER_COLUMNS)])
+    cleaned, rejected = remove_impossible(ordered[list(WEATHER_COLUMNS)])
+    return WeatherTables(drop_leading_empty(cleaned), rejected)
