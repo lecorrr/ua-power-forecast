@@ -1,0 +1,214 @@
+"""The `uapf` command: fetch the sources, build the tables, check them and pack them."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import logging
+import os
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import pandas as pd
+import requests
+
+from ua_power_forecast import __version__, checks
+from ua_power_forecast.caps import load_caps
+from ua_power_forecast.contracts import (
+    KYIV,
+    LOCATIONS,
+    PRICE_HISTORY_START,
+    PRICE_ZONES,
+    RATE_HISTORY_START,
+)
+from ua_power_forecast.dataset import build_dataset
+from ua_power_forecast.errors import ConfigError, UapfError
+from ua_power_forecast.periods import Period
+from ua_power_forecast.sources import entsoe, nbu, open_meteo
+from ua_power_forecast.sources.http import FetchOptions
+from ua_power_forecast.store import DataStore
+
+log = logging.getLogger("ua_power_forecast")
+TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
+TABLES = ("prices", "weather", "rates", "hourly")
+
+
+@dataclass
+class Services:
+    """What the commands talk to; tests replace these with fakes."""
+
+    today: Callable[[], date]
+    session: Callable[[], requests.Session]
+    entsoe_client: Callable[[str], entsoe.DayAheadClient]
+    token: Callable[[], str]
+
+
+def kyiv_today() -> date:
+    return datetime.now(KYIV).date()
+
+
+def ask_token() -> str:
+    token = os.environ.get(TOKEN_VARIABLE, "")
+    if token.strip():
+        return token
+    if not sys.stdin.isatty():
+        raise ConfigError(
+            f"set {TOKEN_VARIABLE} or run the command in a terminal to be asked for the token"
+        )
+    return getpass.getpass("ENTSO-E security token (not shown): ")
+
+
+def default_services() -> Services:
+    return Services(
+        today=kyiv_today,
+        session=requests.Session,
+        entsoe_client=entsoe.make_client,
+        token=ask_token,
+    )
+
+
+def _date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a date like 2024-01-31") from None
+
+
+def _zones(text: str) -> list[str]:
+    zones = [zone.strip().upper() for zone in text.split(",") if zone.strip()]
+    unknown = [zone for zone in zones if zone not in PRICE_ZONES]
+    if not zones or unknown:
+        raise argparse.ArgumentTypeError(
+            f"zones must come from {','.join(PRICE_ZONES)}; got {text!r}"
+        )
+    return zones
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="uapf", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"uapf {__version__}")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=Path(os.environ.get("UAPF_DATA_DIR", "data")),
+        help="data folder (default: $UAPF_DATA_DIR or ./data)",
+    )
+    parser.add_argument(
+        "--caps", type=Path, default=None, help="price caps CSV (default: the shipped table)"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    fetch = commands.add_parser("fetch", help="download a source into the data folder")
+    sources = fetch.add_subparsers(dest="source", required=True)
+    for name, since, text in (
+        ("prices", PRICE_HISTORY_START, "ENTSO-E day-ahead prices (needs a token)"),
+        ("weather", PRICE_HISTORY_START, "Open-Meteo actual weather and archived forecasts"),
+        ("rates", RATE_HISTORY_START, "NBU official euro rate"),
+    ):
+        source = sources.add_parser(name, help=text)
+        source.add_argument(
+            "--since", type=_date, default=since, help=f"first day (default {since})"
+        )
+        source.add_argument(
+            "--until", type=_date, default=None, help="last day (default tomorrow, Kyiv time)"
+        )
+        source.add_argument("--refresh", action="store_true", help="download settled months again")
+        if name == "prices":
+            source.add_argument(
+                "--zones",
+                type=_zones,
+                default=list(PRICE_ZONES),
+                help=f"comma-separated zones (default {','.join(PRICE_ZONES)})",
+            )
+
+    commands.add_parser("build", help="turn the downloads into the processed tables")
+    commands.add_parser("check", help="check files, tables and their contents")
+    pack = commands.add_parser("pack", help="make a .tar.gz of the processed tables to share")
+    pack.add_argument("--with-raw", action="store_true", help="include the raw downloads")
+    return parser
+
+
+def _fetch(args: argparse.Namespace, store: DataStore, services: Services) -> int:
+    today = services.today()
+    period = Period(args.since, args.until or today + timedelta(days=1), today)
+    options = FetchOptions(refresh=args.refresh)
+    if args.source == "prices":
+        client = services.entsoe_client(services.token())
+        report = entsoe.fetch_prices(store, client, args.zones, period, options)
+        print(
+            f"prices: {len(report.downloaded)} months downloaded, "
+            f"{len(report.empty)} without data, {len(report.kept)} kept"
+        )
+    elif args.source == "weather":
+        weather = open_meteo.fetch_weather(store, services.session(), LOCATIONS, period, options)
+        print(f"weather: {len(weather.downloaded)} months downloaded, {len(weather.kept)} kept")
+    else:
+        rates = nbu.fetch_rates(store, services.session(), period, options)
+        print(f"rates: {len(rates.downloaded)} years downloaded, {len(rates.kept)} kept")
+    return 0
+
+
+def _span(frame: pd.DataFrame, column: str) -> str:
+    if frame.empty:
+        return "empty"
+    return f"{len(frame):,} rows, {frame[column].min():%Y-%m-%d} to {frame[column].max():%Y-%m-%d}"
+
+
+def _build(args: argparse.Namespace, store: DataStore) -> int:
+    caps = load_caps(args.caps)
+    zones = [zone for zone in PRICE_ZONES if store.raw_keys(f"{entsoe.SOURCE}/{zone}")]
+    prices = entsoe.build_prices(store, zones)
+    weather = open_meteo.build_weather(store)
+    rates = nbu.build_rates(store)
+    hourly = build_dataset(prices, weather, rates, caps)
+    for name, table in zip(TABLES, (prices, weather, rates, hourly), strict=True):
+        store.write_table(name, table)
+    print(f"prices:  {_span(prices, 'hour_utc')}")
+    print(f"weather: {_span(weather, 'time_utc')}")
+    print(f"rates:   {_span(rates.assign(date=pd.to_datetime(rates['date'])), 'date')}")
+    print(f"hourly:  {_span(hourly, 'hour_utc')}")
+    return 0
+
+
+def _check(store: DataStore) -> int:
+    findings = checks.check_store(store)
+    if not findings:
+        tables = {name: store.read_table(name) for name in TABLES if store.has_table(name)}
+        empty = pd.DataFrame()
+        findings += checks.check_prices(tables.get("prices", empty))
+        findings += checks.check_weather(tables.get("weather", empty))
+        findings += checks.check_rates(tables.get("rates", empty))
+        findings += checks.check_dataset(tables.get("hourly", empty))
+    for finding in findings:
+        print(finding)
+    errors = sum(finding.level == "error" for finding in findings)
+    print(f"{errors} errors, {len(findings) - errors} warnings")
+    return 1 if errors else 0
+
+
+def run(argv: Sequence[str] | None = None, services: Services | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    store = DataStore(args.data_dir.resolve())
+    log.info("data folder: %s", store.root)
+    services = services or default_services()
+    try:
+        if args.command == "fetch":
+            return _fetch(args, store, services)
+        if args.command == "build":
+            return _build(args, store)
+        if args.command == "check":
+            return _check(store)
+        path = store.pack(with_raw=args.with_raw)
+        print(f"packed {path} ({path.stat().st_size / 1e6:.1f} MB)")
+        return 0
+    except UapfError as error:
+        print(f"uapf: {error}", file=sys.stderr)
+        return 1
+
+
+def main() -> None:
+    sys.exit(run())

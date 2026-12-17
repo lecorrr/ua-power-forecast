@@ -1,0 +1,17 @@
+"""One base exception for the package, so callers can catch everything it raises on purpose."""
+
+
+class UapfError(Exception):
+    """Base class for errors this package raises deliberately."""
+
+
+class ConfigError(UapfError):
+    """A setting, argument or config file is missing or invalid."""
+
+
+class SourceError(UapfError):
+    """A data source answered with an error or with something this code cannot read."""
+
+
+class StoreError(UapfError):
+    """A stored file is missing, truncated or does not match its manifest entry."""

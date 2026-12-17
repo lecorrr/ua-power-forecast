@@ -1,0 +1,76 @@
+[project]
+name = "ua-power-forecast"
+version = "0.1.0"
+description = "Day-ahead electricity price forecasting for Ukraine: data pipeline, backtests, tabular and PyTorch models"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "beautifulsoup4>=4.13",
+    "entsoe-py>=1.0,<2",
+    "numpy>=2.3",
+    "holidays>=0.111",
+    "pandas>=3.1,<4",
+    "pyarrow>=26",
+    "requests>=2.34,<3",
+]
+
+[project.scripts]
+uapf = "ua_power_forecast.cli:main"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.177",
+    "mypy>=2.5",
+    "pandas-stubs>=3.1.2",
+    "pytest>=9.2",
+    "pytest-cov>=7.1",
+    "responses>=0.26",
+    "ruff>=0.17",
+    "types-requests>=2.33",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "C90", "PL", "PT", "RET", "BLE", "S", "DTZ", "PTH", "T20", "PERF"]
+# Magic numbers and local imports are judged case by case; Ukrainian text is intended.
+ignore = ["PLR2004", "PLC0415", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "PLR0913"]
+"src/ua_power_forecast/cli.py" = ["T20"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests"]
+
+[[tool.mypy.overrides]]
+# entsoe-py ships py.typed but its parsers module is untyped.
+module = ["entsoe", "entsoe.*", "holidays", "holidays.*"]
+ignore_missing_imports = true
+follow_untyped_imports = true
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+branch = true
+source = ["ua_power_forecast"]
+
+[tool.coverage.report]
+fail_under = 95
+show_missing = true
+skip_covered = true

@@ -1,0 +1,70 @@
+# Architecture
+
+## Modules
+
+| Module | Owns | May use |
+|---|---|---|
+| `contracts` | Time zones, zones, weather points, variables, column layouts, the auction close | nothing |
+| `errors` | `UapfError` and its subclasses | nothing |
+| `periods` | Month arithmetic and the `Period` being fetched | `errors` |
+| `store` | The data folder: atomic writes, the manifest, integrity checks, packing | `errors` |
+| `sources.http` | GET with timeout and bounded retry; `RetryPolicy`, `FetchOptions` | `errors` |
+| `sources.entsoe` | ENTSO-E A44 documents to hourly prices | `contracts`, `periods`, `store`, `sources.http` |
+| `sources.open_meteo` | Actual and archived forecast weather to long rows | same |
+| `sources.nbu` | Official euro rate | same |
+| `days` | Kyiv delivery days: weekends, holidays, martial law, 23- and 25-hour days | `contracts` |
+| `caps` | The price cap table and its lookup | `errors` |
+| `checks` | Findings about files and tables | `store` |
+| `dataset` | The hourly table that notebooks and models start from | `caps`, `days`, `contracts` |
+| `cli` | The `uapf` command; wires sources, store and checks | everything |
+
+The sources never import each other. Only `cli` creates network clients, so every module below
+it runs on recorded data in the tests.
+
+## Data flow
+
+```
+ENTSO-E A44 XML ─┐
+Open-Meteo JSON ─┼─ fetch ─▶ data/raw/… + manifest ─ build ─▶ processed/{prices,weather,rates}
+NBU JSON ────────┘                                              │
+                                     days + caps ───────────────┴─▶ processed/hourly
+```
+
+## Decisions
+
+- **UTC everywhere.** Timestamps are stored in UTC. Kyiv dates and hours are derived for the
+  calendar and the caps; `hour_index` tells apart the two 03:00 hours of the autumn clock change.
+- **Hours from finer products.** Since 1 October 2025 the EU day-ahead markets trade 15-minute
+  products. A price hour is the mean of its points, the point count is kept, and where both an
+  hourly and a 15-minute series exist for the same hour the finer one is used.
+- **Raw files are the record.** Downloads are stored unparsed. A month is downloaded again until
+  it has settled (two days after it ends for prices, ten for actual weather, whose reanalysis lags),
+  then kept. Months without data are stored as a marker so they are not asked for again.
+- **Fail loudly.** Two different prices for one point, two currencies in one hour, a neighbour price
+  outside euros or an Open-Meteo answer not in GMT stop the build. Gaps and incomplete hours are
+  reported by `uapf check` as warnings, since real data has them.
+- **Unknown stays unknown.** The cap table covers only periods with a cited decision; elsewhere the
+  caps are NaN. A Ukrainian price published in euros is converted with the NBU rate of its Kyiv
+  date and the published currency is kept next to it.
+
+## Timing rules for features (used from part 3)
+
+The day-ahead auction for delivery day D closes at 12:00 Kyiv time on D-1. A forecast for D may use:
+
+- Ukrainian and neighbour prices up to and including day D-1, which were published on D-2.
+- The NBU rate in force on D-1.
+- The calendar and the caps for D, which are known in advance.
+- Weather forecasts that existed before the close. Open-Meteo's `previous_day1` value for an hour
+  comes from a run up to 24 hours before that hour, which for the later hours of D is after the
+  close; `previous_day2` always predates it. The feature code picks, hour by hour, the newest lead
+  that was surely published before the close.
+
+Actual weather and same-day neighbour prices stay in the hourly table for analysis (what a perfect
+weather forecast would be worth) and are never features.
+
+## Open questions
+
+- In which currency ENTSO-E publishes the Ukrainian prices, and from which date; `uapf check`
+  reports it once the first download is in.
+- The price cap history before May 2026; part 2 completes it from NEURC decisions and checks it
+  against the prices that sit at the cap.
