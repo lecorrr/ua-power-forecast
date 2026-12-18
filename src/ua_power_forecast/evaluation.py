@@ -1,5 +1,5 @@
-"""How far forecasts are from the prices, how good probabilities of an event are, and whether one
-model beats another by more than chance.
+"""How far forecasts are from the prices, how good probabilities of an event and ranges of prices
+are, and whether one model beats another by more than chance.
 
 Models are always compared on the same hours: those with a price and a forecast from every
 model in the comparison.
@@ -8,7 +8,7 @@ model in the comparison.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from statistics import NormalDist
 
 import numpy as np
@@ -18,6 +18,10 @@ from ua_power_forecast.errors import BacktestError
 
 SCORE_COLUMNS = ("hours", "mae", "rmse", "smape", "rmae")
 PROBABILITY_SCORE_COLUMNS = ("hours", "events", "brier", "log_loss", "bss")
+# A family of quantile forecasts: its models by quantile. A range: its coverage and the quantiles
+# of its ends, (0.05, 0.95) for 90%.
+Family = Mapping[float, str]
+Ranges = Mapping[float, tuple[float, float]]
 # A probability of 0 or 1 that turns out wrong has an infinite log loss; for that score alone
 # probabilities are kept this far from both ends.
 LOG_LOSS_FLOOR = 1e-6
@@ -156,3 +160,57 @@ def reliability(events: pd.DataFrame, model: str, bins: int = 10) -> pd.DataFram
     table.insert(0, "high", (table.index + 1) / bins)
     table.insert(0, "low", table.index / bins)
     return table.reset_index(drop=True)
+
+
+def pinball(forecast: np.ndarray, actual: np.ndarray, quantile: float) -> np.ndarray:
+    """The pinball loss of quantile forecasts: the quantile times the shortfall when the price is
+    above the forecast, and one minus it times the excess when it is below."""
+    error = actual - forecast
+    loss: np.ndarray = np.maximum(quantile * error, (quantile - 1) * error)
+    return loss
+
+
+def _pinball_by_hour(wide: pd.DataFrame, family: Family) -> np.ndarray:
+    actual = wide["actual"].to_numpy(dtype=float)
+    losses = [pinball(wide[model].to_numpy(dtype=float), actual, q) for q, model in family.items()]
+    mean: np.ndarray = np.mean(losses, axis=0)
+    return mean
+
+
+def range_summary(
+    results: pd.DataFrame, families: Mapping[str, Family], ranges: Ranges
+) -> pd.DataFrame:
+    """For each family of quantile forecasts, on the hours that every model forecast: how often
+    each range held the price (`cover_50`) and how wide it was on average (`width_50`); its
+    Winkler score, the width plus 2/alpha times any miss, alpha being one minus the coverage
+    (`winkler_50`); and the pinball loss averaged over the family's quantiles (`pinball`)."""
+    models = list(dict.fromkeys(model for family in families.values() for model in family.values()))
+    wide = common_hours(results, models)
+    if wide.empty:
+        raise BacktestError("no hour has a price and a forecast from every range model")
+    actual = wide["actual"].to_numpy(dtype=float)
+    rows: dict[str, dict[str, float]] = {}
+    for name, family in families.items():
+        row = {"hours": float(len(wide))}
+        for coverage, (low_q, high_q) in ranges.items():
+            low = wide[family[low_q]].to_numpy(dtype=float)
+            high = wide[family[high_q]].to_numpy(dtype=float)
+            alpha = 1 - coverage
+            miss = np.maximum(low - actual, 0) + np.maximum(actual - high, 0)
+            label = f"{round(coverage * 100)}"
+            row[f"cover_{label}"] = float(np.mean((low <= actual) & (actual <= high)))
+            row[f"width_{label}"] = float(np.mean(high - low))
+            row[f"winkler_{label}"] = float(np.mean(high - low + 2 / alpha * miss))
+        row["pinball"] = float(np.mean(_pinball_by_hour(wide, family)))
+        rows[name] = row
+    return pd.DataFrame.from_dict(rows, orient="index")
+
+
+def pinball_diebold_mariano(results: pd.DataFrame, family_a: Family, family_b: Family) -> float:
+    """One-sided p-value that family `b`'s quantiles beat family `a`'s: the test above with each
+    day counted by the two families' mean pinball loss that day."""
+    wide = common_hours(results, list(dict.fromkeys([*family_a.values(), *family_b.values()])))
+    days = wide["local_date"]
+    loss_a = pd.Series(_pinball_by_hour(wide, family_a), index=wide.index).groupby(days).mean()
+    loss_b = pd.Series(_pinball_by_hour(wide, family_b), index=wide.index).groupby(days).mean()
+    return dm_p_value((loss_a - loss_b).to_numpy())

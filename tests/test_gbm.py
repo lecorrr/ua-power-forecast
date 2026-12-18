@@ -155,12 +155,24 @@ def test_the_l2_loss_gives_other_forecasts(long_history: pd.DataFrame) -> None:
     assert not np.allclose(median, mean)
 
 
+def test_the_quantile_loss_puts_low_quantiles_below_high_ones(long_history: pd.DataFrame) -> None:
+    information = information_at(long_history, date(2025, 1, 8))
+
+    low = replace(SMALL, loss="quantile", quantile=0.1).forecast(information)
+    high = replace(SMALL, loss="quantile", quantile=0.9).forecast(information)
+
+    assert (low < high).mean() > 0.9
+    assert (high - low).mean() > 100  # the made-up prices have noise of 150 at each hour
+
+
 def test_settings_that_cannot_work_are_refused() -> None:
     target: Any = "price"
     with pytest.raises(ValueError, match="target must be one of change, level; got 'price'"):
         Gbm(target=target)
     loss: Any = "huber"
-    with pytest.raises(ValueError, match="loss must be one of l1, l2; got 'huber'"):
+    with pytest.raises(ValueError, match="loss must be one of l1, l2, quantile; got 'huber'"):
         Gbm(loss=loss)
+    with pytest.raises(ValueError, match=r"quantile must be between 0 and 1; got 1\.5"):
+        Gbm(loss="quantile", quantile=1.5)
     with pytest.raises(ValueError, match=f"window must be at least {MIN_DAYS} days; got 30"):
         Gbm(window=30)

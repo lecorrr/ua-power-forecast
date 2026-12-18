@@ -211,8 +211,8 @@ def test_an_unknown_model_is_refused_with_the_known_ones(
     with pytest.raises(SystemExit):
         backtest(DataStore(tmp_path / "data"), "--models", "naive,arima")
     assert (
-        "models must come from naive,naive_d1,naive_d7,lear,gbm,gbm_level,cap_base_rate,cap_gbm"
-        in capsys.readouterr().err
+        "models must come from naive,naive_d1,naive_d7,lear,gbm,gbm_level,cap_base_rate,cap_gbm,"
+        "naive_range,gbm_range" in capsys.readouterr().err
     )
 
 
@@ -284,10 +284,61 @@ def test_with_the_classifier_the_fitted_models_are_scored_cap_aware_as_well(
     assert (aware["forecast"] <= aware["cap_max_uah"]).all()
 
 
-@pytest.mark.parametrize("jobs", ["0", "-2", "many"])
-def test_jobs_must_be_a_positive_whole_number(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], jobs: str
+def test_range_families_are_scored_apart_against_the_naive_range(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = DataStore(tmp_path / "data")
+    store.write_table(
+        "hourly", with_cap_hits(synthetic_hourly(date(2024, 2, 1), date(2025, 2, 10)))
+    )
+    days = ("--since", "2025-02-03", "--until", "2025-02-04")
+    models = ("--models", "gbm_range,cap_gbm", "--calibration-days", "2")
+
+    assert backtest(store, *days, *models, "--jobs", "1") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith("price ranges"))
+    assert lines[start] == "price ranges over 48 hours, from five quantiles of each hour's price:"
+    families = ["naive", "gbm", "gbm+cap", "gbm+cqr", "gbm+cap+cqr"]
+    assert [line.split()[0] for line in lines[start + 2 : start + 7]] == families
+    folder = store.root / "backtests" / "20261218T090000Z-custom"
+    record = json.loads((folder / "run.json").read_text())
+    assert record["models"] == ["naive", "cap_base_rate", "cap_gbm", "naive_range", "gbm_range"]
+    assert list(record["range_scores"]) == families
+    assert set(record["p_beats_naive_range"]) == set(families[1:])
+    assert record["calibration_days"] == 2
+    forecasts = pd.read_parquet(folder / "forecasts.parquet")
+    assert forecasts["local_date"].min() == date(2025, 2, 3)  # the warm-up days are not kept
+    for top in ("gbm_q95+cap", "gbm_q95+cap+cqr"):
+        hours = forecasts.loc[forecasts["model"] == top]
+        assert len(hours) == 2 * 24
+        assert (hours["forecast"] <= hours["cap_max_uah"]).all()
+
+
+def test_the_naive_range_alone_needs_no_warm_up(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = store_with_hourly(tmp_path, date(2024, 10, 1), date(2024, 12, 20))
+    days = ("--since", "2024-12-02", "--until", "2024-12-03")
+
+    assert backtest(store, *days, "--models", "naive_range", "--jobs", "1") == 0
+
+    out = capsys.readouterr().out
+    assert "price ranges over 48 hours, from five quantiles of each hour's price:" in out
+    record = json.loads(
+        (store.root / "backtests" / "20261218T090000Z-custom" / "run.json").read_text()
+    )
+    assert list(record["range_scores"]) == ["naive"]
+    assert record["p_beats_naive_range"] == {}
+
+
+@pytest.mark.parametrize(
+    ("option", "what"), [("--jobs", "jobs"), ("--calibration-days", "calibration days")]
+)
+@pytest.mark.parametrize("value", ["0", "-2", "many"])
+def test_counts_must_be_positive_whole_numbers(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str, what: str, value: str
 ) -> None:
     with pytest.raises(SystemExit):
-        backtest(DataStore(tmp_path / "data"), "--jobs", jobs)
-    assert "jobs must be a whole number of 1 or more" in capsys.readouterr().err
+        backtest(DataStore(tmp_path / "data"), option, value)
+    assert f"{what} must be a whole number of 1 or more; got {value!r}" in capsys.readouterr().err

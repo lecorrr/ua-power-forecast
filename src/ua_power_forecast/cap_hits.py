@@ -156,9 +156,7 @@ class CapGbm:
                 label=labels[usable],
                 feature_name=list(inputs.columns),
             )
-            parameters = lightgbm_parameters(
-                "binary", self.learning_rate, self.leaves, self.min_rows_in_leaf, self.seed
-            )
+            parameters = lightgbm_parameters("binary", self)
             booster = lgb.train(parameters, dataset, num_boost_round=self.rounds)
             today = rows.loc[dates == day].drop(columns="price").to_numpy(dtype=float)
             by_hour = np.asarray(booster.predict(today, num_threads=1), dtype=float)

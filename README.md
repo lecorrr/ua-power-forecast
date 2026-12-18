@@ -9,10 +9,10 @@ The project is built in seven parts:
 |---|---|---|
 | 1 | Data: prices, weather, euro rate, calendar, price caps; checks; packing | done in 0.1.0 |
 | 2 | Exploration notebooks | the validation year, `notebooks/01-validation-year.ipynb` |
-| 3 | Backtesting with a noon cutoff, naive baselines, significance tests | built, waiting for real prices |
-| 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | built, waiting for real prices |
+| 3 | Backtesting with a noon cutoff, naive baselines, significance tests | done, run on the validation year |
+| 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | done, run on the validation year |
 | 5 | PyTorch: a benchmark-style network and a sequence model | planned |
-| 6 | Price ranges with measured coverage, an ensemble | planned |
+| 6 | Price ranges with measured coverage, an ensemble | done: calibrated ranges; averaging did not pay |
 | 7 | Forecast command, experiment records, client report | planned |
 
 ## Data
@@ -79,6 +79,17 @@ When `cap_gbm` runs, LEAR and the trees are also scored cap-aware (`lear+cap` an
 within the hour's caps, and set to the maximum cap where the classifier gives it at least even
 odds, since the cap is then the median of what can happen.
 
+Price ranges come from five quantiles of each hour's price, 5%, 25%, 50%, 75% and 95%, which
+make a 50% and a 90% range. `naive_range` adds to the naive forecast the quantiles of its own
+errors in the same clock hour over the last 56 days; `gbm_range` fits the trees once per
+quantile, with the pinball loss. With `cap_gbm` the trees' quantiles are also made cap-aware
+(`gbm+cap`), and every fitted family is also calibrated (`+cqr`): each day, each range is widened
+or narrowed by how far the same ranges missed the price on the 28 days before (conformalized
+quantile regression; `--calibration-days` changes the 28). The fitted families also forecast the
+28 days before the run's first day, so that day is calibrated too. The ranges get a table of their
+own: how often each range held the price, its width, the Winkler score, and the pinball loss
+over the five quantiles with a Diebold-Mariano test on it against the naive range.
+
 The command prints MAE, RMSE, sMAPE, rMAE and a Diebold-Mariano p-value against `naive` for each
 price model. See [ARCHITECTURE.md](ARCHITECTURE.md) for what a forecast may know and why.
 
@@ -113,9 +124,34 @@ of 0.209 over the base rate (p < 0.001).
 - Forecasting the change from the day before, not the price, paid off where it was meant to: in
   August 2025, when the evening cap went from 9,000 to 15,000, `gbm` scored 0.788 and `gbm_level`
   0.880.
+- Averaging the forecasts did not pay: the mean of `gbm+cap` and `gbm_level+cap` scored an MAE of
+  808.1 (p = 0.30 for beating `gbm+cap`), and adding LEAR made it worse.
+
+The price ranges on the same year. "Held" is the share of prices inside the range; the Winkler
+score charges a 90% range its width plus 20 times any miss; widths, Winkler scores and pinball
+losses are in UAH/MWh; and p is the Diebold-Mariano p-value for beating the naive range on the
+pinball loss.
+
+| family | 50% held | 50% width | 90% held | 90% width | Winkler 90% | pinball | p |
+|---|---|---|---|---|---|---|---|
+| naive | 48.2% | 1,123 | 85.1% | 4,337 | 7,197 | 338.7 | |
+| gbm | 37.7% | 998 | 77.9% | 2,584 | 5,181 | 269.5 | < 0.001 |
+| gbm+cap | 44.1% | 989 | 81.6% | 2,542 | 4,961 | 263.9 | < 0.001 |
+| gbm+cqr | 51.9% | 1,176 | 89.8% | 3,061 | 4,569 | 260.1 | < 0.001 |
+| **gbm+cap+cqr** | **51.5%** | 1,134 | **89.9%** | 3,030 | **4,521** | **258.1** | < 0.001 |
+
+- The quantile trees beat the naive range on the pinball loss by a fifth, but their ranges were
+  too narrow: the 90% range held 78% of the prices.
+- Calibration brought both ranges to what they claim, and `gbm+cap+cqr`'s 90% range is still 30%
+  narrower than the naive one, with a Winkler score 37% lower. Each step, cap-aware and
+  calibrated, beats the one before with p < 0.001.
+- The coverage holds over the year, not in every kind of hour: at the cap the 90% range held
+  96.7% of the prices, below it 88.9%, and by month from 85.7% to 95.7%.
+- Recalibrating the cap probabilities, which are too confident above 70%, lowered the Brier score
+  by about 1% (p from 0.16 to 0.29), so they are left as they are.
 
 [The validation-year notebook](notebooks/01-validation-year.ipynb) has the charts and the
-analyses behind these, and [ARCHITECTURE.md](ARCHITECTURE.md#what-the-validation-year-showed)
+analyses behind these, among them a week of ranges against the prices, and [ARCHITECTURE.md](ARCHITECTURE.md#what-the-validation-year-showed)
 the details.
 
 ## Notebooks

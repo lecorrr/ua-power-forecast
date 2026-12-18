@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, Protocol
 
 import lightgbm as lgb
 import numpy as np
@@ -38,24 +38,40 @@ from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix, requ
 MODEL = "the gradient-boosting model"
 PRICE_LAGS = (1, 2, 3, 7)
 TARGETS = ("change", "level")
-# l1 aims at the median, the forecast with the lowest absolute error; l2 at the mean.
-LOSSES = ("l1", "l2")
+# l1 aims at the median, the forecast with the lowest absolute error; l2 at the mean; quantile
+# at the `quantile` of the price.
+LOSSES = ("l1", "l2", "quantile")
+
+
+class TreeSettings(Protocol):
+    """The settings every tree model of this project has."""
+
+    @property
+    def learning_rate(self) -> float: ...
+    @property
+    def leaves(self) -> int: ...
+    @property
+    def min_rows_in_leaf(self) -> int: ...
+    @property
+    def seed(self) -> int: ...
 
 
 def lightgbm_parameters(
-    objective: str, learning_rate: float, leaves: int, min_rows_in_leaf: int, seed: int
+    objective: str, trees: TreeSettings, alpha: float | None = None
 ) -> dict[str, object]:
-    """LightGBM settings shared by the trees of this project."""
-    return {
+    """LightGBM settings shared by the trees of this project; `alpha` is the quantile of the
+    quantile objective."""
+    quantile = {} if alpha is None else {"alpha": alpha}
+    return quantile | {
         "objective": objective,
-        "learning_rate": learning_rate,
-        "num_leaves": leaves,
-        "min_data_in_leaf": min_rows_in_leaf,
+        "learning_rate": trees.learning_rate,
+        "num_leaves": trees.leaves,
+        "min_data_in_leaf": trees.min_rows_in_leaf,
         "feature_fraction": 0.8,
         "bagging_fraction": 0.8,
         "bagging_freq": 1,
         "lambda_l2": 1.0,
-        "seed": seed,
+        "seed": trees.seed,
         # The same model every run and in every process; the backtest's processes, not threads,
         # use the cores.
         "deterministic": True,
@@ -113,7 +129,7 @@ def gbm_rows(
 class Gbm:
     name: str = "gbm"
     target: Literal["change", "level"] = "change"
-    loss: Literal["l1", "l2"] = "l1"
+    loss: Literal["l1", "l2", "quantile"] = "l1"
     window: int = 364
     weather: tuple[str, ...] = ("temperature_2m", "shortwave_radiation", "wind_speed_100m")
     neighbours: tuple[str, ...] = ("hu",)
@@ -122,12 +138,15 @@ class Gbm:
     leaves: int = 31
     min_rows_in_leaf: int = 50
     seed: int = 0
+    quantile: float = 0.5  # with loss="quantile": which quantile of the price to forecast
 
     def __post_init__(self) -> None:
         if self.target not in TARGETS:
             raise ValueError(f"target must be one of {', '.join(TARGETS)}; got {self.target!r}")
         if self.loss not in LOSSES:
             raise ValueError(f"loss must be one of {', '.join(LOSSES)}; got {self.loss!r}")
+        if not 0 < self.quantile < 1:
+            raise ValueError(f"quantile must be between 0 and 1; got {self.quantile}")
         if self.window < MIN_DAYS:
             raise ValueError(f"window must be at least {MIN_DAYS} days; got {self.window}")
 
@@ -191,12 +210,9 @@ class Gbm:
             label=label.loc[usable].to_numpy(dtype=float),
             feature_name=list(inputs.columns),
         )
-        parameters = lightgbm_parameters(
-            self.loss,
-            self.learning_rate,
-            self.leaves,
-            self.min_rows_in_leaf,
-            self.seed,
-        )
+        # Adding the day before's price to a quantile of the change gives that quantile of the
+        # price, so the quantile loss works with either target.
+        alpha = self.quantile if self.loss == "quantile" else None
+        parameters = lightgbm_parameters(self.loss, self, alpha=alpha)
         booster = lgb.train(parameters, dataset, num_boost_round=self.rounds)
         return booster, rows.loc[dates == day]

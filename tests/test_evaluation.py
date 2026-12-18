@@ -11,7 +11,10 @@ from ua_power_forecast.errors import BacktestError
 from ua_power_forecast.evaluation import (
     brier_diebold_mariano,
     diebold_mariano,
+    pinball,
+    pinball_diebold_mariano,
     probability_summary,
+    range_summary,
     reliability,
     summary,
 )
@@ -177,3 +180,64 @@ def test_the_brier_test_tells_better_probabilities_from_chance() -> None:
     assert brier_diebold_mariano(frame, "vague", "sharp") < 0.01
     assert brier_diebold_mariano(frame, "sharp", "vague") > 0.99
     assert brier_diebold_mariano(frame, "sharp", "sharp") == 0.5
+
+
+def test_the_pinball_loss_weighs_misses_by_the_quantile() -> None:
+    losses = pinball(np.array([100.0, 100.0, 100.0]), np.array([150.0, 50.0, 100.0]), 0.9)
+
+    np.testing.assert_allclose(losses, [45.0, 5.0, 0.0])  # 0.9 x 50 above, 0.1 x 50 below
+
+
+THREE = {0.1: "low", 0.5: "mid", 0.9: "high"}
+
+
+def three_quantiles(actuals: list[float], forecasts: dict[str, list[float]]) -> pd.DataFrame:
+    """Backtest results with an hour per actual, two hours a day, for quantile models."""
+    rows = []
+    for n, actual in enumerate(actuals):
+        hour = {
+            "local_date": date(2025, 1, 1) + timedelta(days=n // 2),
+            "hour_utc": pd.Timestamp("2025-01-01", tz="UTC") + pd.Timedelta(hours=n),
+            "actual": actual,
+        }
+        rows += [
+            hour | {"model": model, "forecast": values[n]} for model, values in forecasts.items()
+        ]
+    return pd.DataFrame(rows)
+
+
+def test_ranges_are_scored_by_hand() -> None:
+    results = three_quantiles(
+        [100.0, 250.0, 40.0, 120.0],
+        {"low": [50.0] * 4, "mid": [100.0] * 4, "high": [200.0] * 4},
+    )
+
+    table = range_summary(results, {"model": THREE}, {0.8: (0.1, 0.9)})
+
+    row = table.loc["model"]
+    assert row["cover_80"] == 0.5  # 100 and 120 inside [50, 200]; 250 above, 40 below
+    assert row["width_80"] == 150.0
+    assert row["winkler_80"] == pytest.approx(150 + (2 / 0.2) * (50 + 10) / 4)
+    lows = [0.1 * 50, 0.1 * 200, 0.9 * 10, 0.1 * 70]
+    mids = [0.0, 0.5 * 150, 0.5 * 60, 0.5 * 20]
+    highs = [0.1 * 100, 0.9 * 50, 0.1 * 160, 0.1 * 80]
+    assert row["pinball"] == pytest.approx(np.mean([lows, mids, highs]))
+
+
+def test_the_pinball_test_tells_better_ranges_from_chance() -> None:
+    actuals = [100.0, 300.0] * 6
+    sharp = {"s_low": [90.0, 280.0] * 6, "s_mid": [100.0, 300.0] * 6, "s_high": [110.0, 320.0] * 6}
+    vague = {"v_low": [0.0, 0.0] * 6, "v_mid": [200.0, 200.0] * 6, "v_high": [400.0, 400.0] * 6}
+    results = three_quantiles(actuals, sharp | vague)
+    sharp_family = {0.1: "s_low", 0.5: "s_mid", 0.9: "s_high"}
+    vague_family = {0.1: "v_low", 0.5: "v_mid", 0.9: "v_high"}
+
+    assert pinball_diebold_mariano(results, vague_family, sharp_family) < 0.01
+    assert pinball_diebold_mariano(results, sharp_family, sharp_family) == 0.5
+
+
+def test_ranges_without_hours_to_score_are_refused() -> None:
+    results = three_quantiles([np.nan], {"low": [1.0], "mid": [2.0], "high": [3.0]})
+
+    with pytest.raises(BacktestError, match="no hour has a price and a forecast from every range"):
+        range_summary(results, {"model": THREE}, {0.8: (0.1, 0.9)})

@@ -47,6 +47,18 @@
   probabilities and a SHAP summary, run on the real validation year and saved with its outputs.
   `make notebooks` runs it again; its tools are in the optional `notebooks` group.
 - `analysis`: breakdowns of saved runs and SHAP summaries; `Gbm(loss="l2")` for the mean.
+- Part 6, price ranges. A range family forecasts five quantiles of each hour's price, which make
+  a 50% and a 90% range: `naive_range`, the naive forecast plus the quantiles of its own recent
+  errors, and `gbm_range`, the trees fitted once per quantile (`Gbm(loss="quantile")`). With
+  `cap_gbm` they are also made cap-aware, and every fitted family is also calibrated by
+  conformalized quantile regression on the 28 days before each day (`+cqr`,
+  `--calibration-days`); the fitted families forecast those days before the first as well, so
+  the first day is calibrated too. `uapf backtest` scores the ranges in a table of their own:
+  coverage, width, the Winkler score, the pinball loss and a Diebold-Mariano test on it.
+- `find_run` also finds runs by the range families they scored.
+- The notebook has two more sections, on the price ranges and on averaging the point forecasts,
+  and tries recalibrating the cap probabilities; neither averaging nor recalibration paid, and
+  both are left out of the models.
 
 ## 0.1.0 - 2026-12-17
 

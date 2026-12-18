@@ -64,15 +64,16 @@ def test_absolute_errors_without_a_baseline() -> None:
 
 
 def test_the_newest_run_that_scored_the_models_is_found_and_read(tmp_path: Path) -> None:
-    for name, models in (
-        ("20261218T120000Z-validation", ["naive", "gbm"]),
-        ("20261218T150000Z-validation", ["naive"]),
-        ("20261218T160000Z-test", ["naive", "gbm"]),
+    for name, models, families in (
+        ("20261218T120000Z-validation", ["naive", "gbm"], []),
+        ("20261218T150000Z-validation", ["naive"], ["naive", "gbm+cap+cqr"]),
+        ("20261218T160000Z-test", ["naive", "gbm"], []),
     ):
         (tmp_path / name).mkdir()
         saved: dict[str, dict[str, object]] = {
             "scores": {model: {} for model in models},
             "cap_scores": {"cap_gbm": {}},
+            "range_scores": {family: {} for family in families},
         }
         (tmp_path / name / "run.json").write_text(json.dumps(saved))
         results().to_parquet(tmp_path / name / "forecasts.parquet")
@@ -84,6 +85,9 @@ def test_the_newest_run_that_scored_the_models_is_found_and_read(tmp_path: Path)
     assert folder.name == "20261218T120000Z-validation"
     assert len(forecasts) == 2 * len(HOURS)
     assert record["cap_scores"] == {"cap_gbm": {}}
+    assert find_run(tmp_path, "validation", ["cap_gbm", "gbm+cap+cqr"]).name == (
+        "20261218T150000Z-validation"
+    )
     with pytest.raises(BacktestError, match=r"no saved validation run in .* scored lear"):
         find_run(tmp_path, "validation", ["lear"])
 

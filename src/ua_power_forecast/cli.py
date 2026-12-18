@@ -47,13 +47,27 @@ from ua_power_forecast.errors import ConfigError, UapfError
 from ua_power_forecast.evaluation import (
     brier_diebold_mariano,
     diebold_mariano,
+    pinball_diebold_mariano,
     probability_summary,
+    range_summary,
     reliability,
     summary,
 )
 from ua_power_forecast.gbm import Gbm
 from ua_power_forecast.lear import Lear
 from ua_power_forecast.periods import Period
+from ua_power_forecast.ranges import (
+    CALIBRATED_SUFFIX,
+    CALIBRATION_DAYS,
+    QUANTILES,
+    RANGES,
+    NaiveQuantile,
+    calibrated,
+    cap_aware_quantiles,
+    family_models,
+    quantile_name,
+    warm_up_days,
+)
 from ua_power_forecast.sources import entsoe, nbu, open_meteo
 from ua_power_forecast.sources.http import FetchOptions
 from ua_power_forecast.store import DataStore
@@ -71,7 +85,17 @@ FORECASTERS: dict[str, Forecaster] = {
 CAP_BASELINE = "cap_base_rate"
 CAP_CLASSIFIER = "cap_gbm"  # whose probabilities make the fitted price models cap-aware
 CAP_FORECASTERS: dict[str, Forecaster] = {CAP_BASELINE: CapBaseRate(), CAP_CLASSIFIER: CapGbm()}
-MODEL_NAMES = (*FORECASTERS, *CAP_FORECASTERS)
+# Ranges of prices from five quantiles of each hour's price, scored apart as well. A family is
+# chosen by its name and runs as one model per quantile.
+RANGE_BASELINE = "naive_range"
+RANGE_FAMILIES: dict[str, tuple[str, list[Forecaster]]] = {
+    RANGE_BASELINE: ("naive", [NaiveQuantile(quantile_name("naive", q), q) for q in QUANTILES]),
+    "gbm_range": (
+        "gbm",
+        [Gbm(name=quantile_name("gbm", q), loss="quantile", quantile=q) for q in QUANTILES],
+    ),
+}
+MODEL_NAMES = (*FORECASTERS, *CAP_FORECASTERS, *RANGE_FAMILIES)
 
 
 @dataclass
@@ -129,14 +153,19 @@ def _models(text: str) -> list[str]:
     return names
 
 
-def _jobs(text: str) -> int:
-    try:
-        jobs = int(text)
-    except ValueError:
-        jobs = 0
-    if jobs < 1:
-        raise argparse.ArgumentTypeError(f"jobs must be a whole number of 1 or more; got {text!r}")
-    return jobs
+def _at_least_one(what: str) -> Callable[[str], int]:
+    def parse(text: str) -> int:
+        try:
+            number = int(text)
+        except ValueError:
+            number = 0
+        if number < 1:
+            raise argparse.ArgumentTypeError(
+                f"{what} must be a whole number of 1 or more; got {text!r}"
+            )
+        return number
+
+    return parse
 
 
 def _zones(text: str) -> list[str]:
@@ -206,13 +235,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=list(MODEL_NAMES),
         help=(
             f"comma-separated models (default {','.join(MODEL_NAMES)}); naive is always run, "
-            f"{CAP_BASELINE} with any other cap model, and with {CAP_CLASSIFIER} each fitted "
-            f"price model is also scored cap-aware, as <model>{CAP_AWARE_SUFFIX}"
+            f"{CAP_BASELINE} with any other cap model and {RANGE_BASELINE} with any other range "
+            f"family, and with {CAP_CLASSIFIER} each fitted price model and range family is also "
+            f"scored cap-aware, as <name>{CAP_AWARE_SUFFIX}; each fitted range family, cap-aware "
+            f"or not, is also scored calibrated, as <name>{CALIBRATED_SUFFIX}"
+        ),
+    )
+    backtest.add_argument(
+        "--calibration-days",
+        type=_at_least_one("calibration days"),
+        default=CALIBRATION_DAYS,
+        help=(
+            "earlier days whose misses calibrate each day's ranges; the fitted range families "
+            f"also forecast that many days before the first (default {CALIBRATION_DAYS})"
         ),
     )
     backtest.add_argument(
         "--jobs",
-        type=_jobs,
+        type=_at_least_one("jobs"),
         default=os.process_cpu_count() or 1,
         help="processes to split the days across (default: one per CPU core)",
     )
@@ -343,17 +383,120 @@ def _with_cap_aware(
     )
 
 
+def _warm_up(
+    dataset: pd.DataFrame,
+    first_day: date,
+    range_names: list[str],
+    cap_names: list[str],
+    args: argparse.Namespace,
+) -> pd.DataFrame:
+    """Forecasts of the fitted range families, and of the cap classifier if it runs, for the
+    days before the first that calibrate its ranges; empty when there is nothing to calibrate."""
+    fitted = [name for name in range_names if name != RANGE_BASELINE]
+    days = warm_up_days(first_day, set(dataset["local_date"]), args.calibration_days)
+    if not fitted or not days:
+        return pd.DataFrame()
+    models = [model for name in fitted for model in RANGE_FAMILIES[name][1]]
+    if CAP_CLASSIFIER in cap_names:
+        models.append(CAP_FORECASTERS[CAP_CLASSIFIER])
+    return run_backtest(dataset, models, days, jobs=args.jobs)
+
+
+def _range_families(
+    results: pd.DataFrame, range_names: list[str], cap_names: list[str], calibration_days: int
+) -> tuple[pd.DataFrame, dict[str, dict[float, str]]]:
+    """Results with the cap-aware versions of the fitted range families added when the cap
+    classifier ran, then the calibrated versions of all of those; and each family's models."""
+    baseline = RANGE_FAMILIES[RANGE_BASELINE][0]
+    families = {
+        RANGE_FAMILIES[name][0]: family_models(RANGE_FAMILIES[name][0]) for name in range_names
+    }
+    fitted = [family for family in families if family != baseline]
+    if CAP_CLASSIFIER in cap_names:
+        for family in list(fitted):
+            aware = cap_aware_quantiles(results, family, CAP_CLASSIFIER)
+            results = pd.concat([results, aware], ignore_index=True)
+            families[family + CAP_AWARE_SUFFIX] = {
+                q: model + CAP_AWARE_SUFFIX for q, model in family_models(family).items()
+            }
+            fitted.append(family + CAP_AWARE_SUFFIX)
+    for family in fitted:
+        results = pd.concat(
+            [results, calibrated(results, families[family], calibration_days)], ignore_index=True
+        )
+        families[family + CALIBRATED_SUFFIX] = {
+            q: model + CALIBRATED_SUFFIX for q, model in families[family].items()
+        }
+    return results, families
+
+
+def _range_scores(
+    results: pd.DataFrame,
+    earlier: pd.DataFrame,
+    range_names: list[str],
+    cap_names: list[str],
+    calibration_days: int,
+) -> tuple[pd.DataFrame, dict[str, object], list[str]]:
+    """Results with the cap-aware and calibrated range families added, the range scores for the
+    run record, and the lines that print them. `earlier` holds the warm-up forecasts, which only
+    calibrate: neither they nor ranges for their days are kept or scored."""
+    first_day = min(results["local_date"])
+    every = pd.concat([part for part in (earlier, results) if not part.empty], ignore_index=True)
+    every, families = _range_families(every, range_names, cap_names, calibration_days)
+    results = every.loc[every["local_date"] >= first_day].reset_index(drop=True)
+    baseline = RANGE_FAMILIES[RANGE_BASELINE][0]
+    table = range_summary(results, families, RANGES)
+    p_values = (
+        {
+            name: pinball_diebold_mariano(results, families[baseline], family)
+            for name, family in families.items()
+            if name != baseline
+        }
+        if results["local_date"].nunique() >= 2
+        else {}
+    )
+    record: dict[str, object] = {
+        "range_scores": table.to_dict(orient="index"),
+        "p_beats_naive_range": p_values,
+        "calibration_days": calibration_days,
+    }
+    hours = int(table["hours"].iloc[0])
+    lines = [
+        f"price ranges over {hours:,} hours, from five quantiles of each hour's price:",
+        f"{'family':<14}{'cover 50%':>10}{'width 50%':>11}{'cover 90%':>10}{'width 90%':>11}"
+        f"{'Winkler 90%':>13}{'pinball':>9}  p (beats {baseline})",
+    ]
+    for scored, row in table.iterrows():
+        p_value = f"{p_values[str(scored)]:.3f}" if str(scored) in p_values else "-"
+        lines.append(
+            f"{scored!s:<14}{row['cover_50']:>10.1%}{row['width_50']:>11,.0f}"
+            f"{row['cover_90']:>10.1%}{row['width_90']:>11,.0f}{row['winkler_90']:>13,.0f}"
+            f"{row['pinball']:>9.1f}  {p_value}"
+        )
+    return results, record, lines
+
+
+def _selected(models: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The price models, cap models and range families to run, each kind with its baseline."""
+    names = list(dict.fromkeys(["naive", *(name for name in models if name in FORECASTERS)]))
+    cap_names = [name for name in models if name in CAP_FORECASTERS]
+    if cap_names:
+        cap_names = list(dict.fromkeys([CAP_BASELINE, *cap_names]))
+    range_names = [name for name in models if name in RANGE_FAMILIES]
+    if range_names:
+        range_names = list(dict.fromkeys([RANGE_BASELINE, *range_names]))
+    return names, cap_names, range_names
+
+
 def _backtest(args: argparse.Namespace, store: DataStore, services: Services) -> int:
     dataset = store.read_table("hourly") if store.has_table("hourly") else pd.DataFrame()
     if dataset.empty:
         raise ConfigError("there is no hourly table yet: fetch the prices, then run `uapf build`")
     window = backtest_window(PERIODS[args.period], args.since, args.until)
     days = window.days()
-    names = list(dict.fromkeys(["naive", *(name for name in args.models if name in FORECASTERS)]))
-    cap_names = [name for name in args.models if name in CAP_FORECASTERS]
-    if cap_names:
-        cap_names = list(dict.fromkeys([CAP_BASELINE, *cap_names]))
+    names, cap_names, range_names = _selected(args.models)
     models = [FORECASTERS[name] for name in names] + [CAP_FORECASTERS[name] for name in cap_names]
+    models += [model for name in range_names for model in RANGE_FAMILIES[name][1]]
     results = run_backtest(dataset, models, days, jobs=args.jobs)
     results, names = _with_cap_aware(results, names, cap_names)
     table = summary(results, names, baseline="naive")
@@ -369,7 +512,7 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         "period": window.name,
         "first_day": window.first,
         "last_day": window.last,
-        "models": [*names, *cap_names],
+        "models": [*names, *cap_names, *range_names],
         "settings": {model.name: repr(model) for model in models},
         "jobs": args.jobs,
         "data_manifest_sha256": hashlib.sha256(store.manifest_path.read_bytes()).hexdigest(),
@@ -378,6 +521,13 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
     }
     cap_record, cap_lines = _cap_scores(results, cap_names) if cap_names else ({}, [])
     record.update(cap_record)
+    range_lines: list[str] = []
+    if range_names:
+        warm_up = _warm_up(dataset, days[0], range_names, cap_names, args)
+        results, range_record, range_lines = _range_scores(
+            results, warm_up, range_names, cap_names, args.calibration_days
+        )
+        record.update(range_record)
     print(f"{window.name}: {window.first} to {window.last}, {len(days)} days")
     if TEST.overlaps(days):
         ledger = store.root / "backtests" / "test-ledger.jsonl"
@@ -387,8 +537,9 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         times = "once" if earlier == 1 else f"{earlier} times"
         print(f"this run uses the test period; earlier runs used it {times}")
     print("\n".join(_scores_text(table, p_values)))
-    if cap_lines:
-        print("\n" + "\n".join(cap_lines))
+    for lines in (cap_lines, range_lines):
+        if lines:
+            print("\n" + "\n".join(lines))
     folder = save_run(
         store.root / "backtests" / f"{now:%Y%m%dT%H%M%SZ}-{window.name}", results, record
     )

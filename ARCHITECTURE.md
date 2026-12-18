@@ -22,8 +22,9 @@
 | `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features` |
 | `gbm` | Gradient-boosted trees (LightGBM) for all 24 hours at once, and SHAP explanations of their forecasts | `cutoff`, `features`, `errors` |
 | `cap_hits` | Hours at the maximum cap: the event, a base rate, a LightGBM classifier, and cap-aware price forecasts | `cutoff`, `errors`, `evaluation`, `features`, `gbm` |
-| `analysis` | Breakdowns of saved runs by month, hour and the cap, and SHAP summaries, for the notebooks | `cap_hits`, `cutoff`, `errors`, `evaluation`, `gbm` |
-| `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; the Diebold-Mariano test | `errors` |
+| `ranges` | Price ranges from five quantiles of each hour's price: the naive range, cap-aware quantiles, calibration | `baselines`, `cap_hits`, `cutoff`, `errors`, `features` |
+| `analysis` | Finding saved runs, breakdowns of them by month, hour and the cap, and SHAP summaries, for the notebooks | `cap_hits`, `cutoff`, `errors`, `evaluation`, `gbm` |
+| `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; coverage, width, Winkler score and pinball loss of ranges; the Diebold-Mariano test | `errors` |
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
 
@@ -206,8 +207,9 @@ which Ukrainian evening peaks often do.
 - **Scores:** the Brier score, the log loss (probabilities kept 1e-6 from 0 and 1 for this score
   alone), the Brier skill score against the base rate, and the Diebold-Mariano test with each day
   counted by its mean Brier score. Each run record keeps a reliability table in tenths of
-  probability, which shows whether the probabilities need calibrating (part 6); they are not
-  calibrated now. On made-up data with most weekday evenings at the cap, `cap_gbm` had a Brier
+  probability. On the validation year the probabilities were too high above 0.7, but a daily
+  logistic recalibration did not lower the Brier score by enough to count, so they are used as
+  they come (see what the validation year showed). On made-up data with most weekday evenings at the cap, `cap_gbm` had a Brier
   skill of 0.24 over four weeks and a lower log loss than the base rate.
 - The saved forecasts keep each hour's maximum cap, so the event can be worked out again from
   them.
@@ -225,6 +227,43 @@ which Ukrainian evening peaks often do.
 
 It works on backtest results after the fact, with nothing refitted, and the scores count the
 cap-aware versions like any other model (`lear+cap`, `gbm+cap`, `gbm_level+cap`).
+
+## Price ranges
+
+`ranges` forecasts five quantiles of each hour's price, 5%, 25%, 50%, 75% and 95%. The 25% and
+75% quantiles make a 50% range, the 5% and 95% a 90% range. A family is chosen by its name and
+runs as one model per quantile (`gbm_q05` to `gbm_q95`), so the backtest needs nothing new.
+
+- **`naive_range`:** the naive forecast plus the quantiles of its errors in the same clock hour
+  over the last 56 days; with fewer than 28 errors there is no range. It is the range to beat, as
+  `naive` is the forecast to beat.
+- **`gbm_range`:** the trees of `gbm`, fitted once per quantile with the quantile (pinball) loss.
+  Fitted apart, the quantiles can cross: on the validation year they were out of order in 1,543
+  hours. Every step below sorts them.
+- **Cap-aware quantiles (`+cap`):** kept within the hour's caps, and the τ quantile is set to the
+  maximum cap where `cap_gbm` gives the cap a probability of at least 1 − τ: no price clears
+  above the cap, so the τ quantile of what can happen is then the cap itself. For the median
+  that is the even odds of the cap-aware forecasts above.
+- **Calibration (`+cqr`):** conformalized quantile regression (Romano, Patterson and Candès,
+  2019). An hour's miss for a range is how far the price fell outside it, negative when inside:
+  the larger of low − price and price − high. Each day, a range is widened at both ends by the
+  quantile of the misses over the 28 days before, at the level coverage × (1 + 1/n) for n hours,
+  taking the next value up; a negative quantile narrows it. The median is left alone, and the
+  quantiles are kept within the caps and sorted again. Only earlier days count, whose prices
+  were known at the close, and a day with fewer than 14 of them gets no calibrated range, so the
+  backtest also forecasts the 28 days before the run's first day. Those forecasts only
+  calibrate: they are neither scored nor saved. Four and eight weeks did about equally well on
+  the validation year; the shorter window follows a change, such as a raised cap, sooner.
+- **Scores:** for each range, the share of prices it held and its mean width; its Winkler score,
+  the width plus 2/α times any miss, α being one minus the coverage; and the pinball loss
+  averaged over the five quantiles, with the Diebold-Mariano test on it, each day counted by its
+  mean. A price on the edge of a range is inside it, which matters at the cap, where a price and
+  a quantile are often both exactly the cap.
+- **What calibration does not promise:** it holds the coverage over time, not in each kind of
+  hour. On the validation year the calibrated 90% range held 96.7% of the prices that cleared at
+  the cap and 88.9% of the others, and 85.7% to 95.7% month by month. The guarantee behind the
+  method assumes the misses of different days are exchangeable, which prices are not; the
+  rolling window is the practical answer, and the test year the real check.
 
 ## What the validation year showed
 
@@ -255,13 +294,28 @@ The first run on real prices, December 2024 to November 2025 (the table is in th
 - **Reproducible:** the run gives the same numbers to the last digit on two machines from the
   same data pack.
 
+- **Ranges need calibrating, and the cap helps them too.** The quantile trees beat the naive
+  range on the pinball loss by a fifth (269.5 against 338.7) with ranges that were too narrow:
+  the 90% range held 77.9% of the prices, and misses fell over it 10.4% of the time where 5% was
+  meant. Cap-aware quantiles brought that to 6.9%, and calibration brought the 90% range to
+  89.9% and the 50% range to 51.5%. `gbm+cap+cqr` is 30% narrower than the naive range at 90%,
+  with a Winkler score 37% lower, and each step beats the one before with p < 0.001. The misses
+  left are lopsided, 6.7% under the range and 3.4% over, since no price clears above the cap.
+- **Recalibrating the cap probabilities did not pay.** A logistic fit on the log odds, refitted
+  daily on the 28, 56 or 112 days before, lowered the Brier score by about 1% (p from 0.16 to
+  0.29).
+- **Neither did averaging.** The mean of `gbm+cap` and `gbm_level+cap` scored an MAE of 808.1
+  against 809.9 (p = 0.30); with `lear+cap` the mean scored 814.7 and the median 811.1. The
+  averages lowered the RMSE (1,234 for the mean of all three, against 1,282), but the forecasts
+  aim at the median, and the two tree models make similar mistakes.
 - **What moves `gbm`:** over every seventh day of the year, yesterday's price moved its forecasts
   about twice as far as any other input, then solar radiation, the weekday and last week's
   price; the caps and holidays moved them least (mean absolute SHAP values).
 
 `notebooks/01-validation-year.ipynb` holds all of this: the breakdowns by month, hour and the
-cap, the L2 experiment, the August raise, the reliability of the cap probabilities and the SHAP
-summary, computed with `analysis` from the saved run.
+cap, the L2 experiment, the August raise, the reliability of the cap probabilities and the
+recalibration test, the SHAP summary, the price ranges and the averages, computed with
+`analysis` from the saved run.
 
 ## Open questions
 

@@ -24,11 +24,16 @@ Breakdown = Literal["month", "hour", "at_cap"]
 
 
 def find_run(backtests: Path, period: str, models: Sequence[str]) -> Path:
-    """The newest saved run of `period` that scored every model in `models`. Run folders are
-    named by their UTC start time, so the last in name order is the newest."""
+    """The newest saved run of `period` that scored every model, cap model and range family in
+    `models`. Run folders are named by their UTC start time, so the last in name order is the
+    newest."""
     for folder in sorted(backtests.glob(f"*-{period}"), reverse=True):
         record = json.loads((folder / "run.json").read_text())
-        scored = {*record.get("scores", {}), *record.get("cap_scores", {})}
+        scored = {
+            *record.get("scores", {}),
+            *record.get("cap_scores", {}),
+            *record.get("range_scores", {}),
+        }
         if set(models) <= scored:
             return folder
     raise BacktestError(
