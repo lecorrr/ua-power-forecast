@@ -11,14 +11,13 @@ Each clock hour gets its own LASSO regression on the same inputs:
   dummies with Monday as the reference.
 
 Prices and inputs are scaled by their median and MAD and passed through asinh, the paper's
-"invariant" transformation; the penalty is chosen by LARS and the AIC. The regressions are
-fitted again every day on the last year and on the last two years, and the forecast is the mean
-of the two.
+"invariant" transformation; the penalty is chosen by LARS and the AIC, as the paper's code
+chose it (see `fit_lasso_aic`). The regressions are fitted again every day on the last year and
+on the last two years, and the forecast is the mean of the two.
 
 Where this differs from the paper: the exogenous inputs (the paper used load and renewables
-forecasts, which Ukraine does not publish) and the windows. The paper also averages 8- and
-12-week windows, but LARS with the AIC needs more days than inputs to estimate the noise
-variance, so a window with too few complete days is left out.
+forecasts, which Ukraine does not publish) and the windows, since the paper's three- and
+four-year windows are longer than the Ukrainian price history.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LassoLarsIC
 
 from ua_power_forecast.cutoff import Information
-from ua_power_forecast.features import CLOCK_HOURS, daily_matrix, require_column
+from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix, require_column
 
 PRICE_LAGS = (1, 2, 3, 7)
 # Tuesday to Sunday; with the intercept, a seventh dummy would only repeat it. Holidays are a
@@ -46,6 +45,22 @@ BINARY_INPUTS = ("is_holiday", *(f"weekday_{day}" for day in WEEKDAYS))
 # from where the AIC picks the penalty; any other convergence warning still shows.
 LARS_NOTICES = ("Regressors in active set degenerate", "Early stopping the lars path")
 MAD_TO_SD = 1.4826  # the MAD of normally distributed data times this is its standard deviation
+
+
+def fit_lasso_aic(x: np.ndarray, y: np.ndarray) -> LassoLarsIC:
+    """A LASSO fitted by LARS at the penalty with the lowest AIC, the noise variance in the AIC
+    being the variance of the target.
+
+    That is what scikit-learn did before 1.0.2 and what the paper's code (epftoolbox) ran on.
+    Later versions estimate the noise variance from a least-squares fit on every input: that
+    needs more days than inputs, and with not many more (about 290 days for 223 inputs in the
+    first months of the forecast archive) it comes out small, and the AIC keeps far more inputs.
+    The machine epsilon keeps a constant target from dividing by zero, as the old code did.
+    """
+    noise_variance = float(np.var(y)) + float(np.finfo(np.float64).eps)
+    model = LassoLarsIC(criterion="aic", max_iter=2500, noise_variance=noise_variance)  # type: ignore[no-untyped-call]  # scikit-learn is untyped
+    fitted: LassoLarsIC = model.fit(x, y)
+    return fitted
 
 
 @dataclass(frozen=True)
@@ -128,8 +143,8 @@ class Lear:
     def _fit_window(
         self, inputs: pd.DataFrame, prices: pd.DataFrame, day: date, window: int
     ) -> np.ndarray | None:
-        """The 24 clock-hour forecasts of the regressions fitted on `window` days, if enough
-        complete days exist for LARS and the AIC."""
+        """The 24 clock-hour forecasts of the regressions fitted on `window` days, if at least
+        MIN_DAYS of them are complete."""
         dates = pd.Index(inputs.index)
         rows = inputs.loc[(dates >= day - timedelta(days=window)) & (dates < day)]
         targets = prices.reindex(rows.index)
@@ -137,7 +152,7 @@ class Lear:
         varying = (rows.loc[complete].std() > 0).to_numpy()  # a constant input says nothing
         x = rows.loc[complete].to_numpy(dtype=float)[:, varying]
         y = targets.loc[complete].to_numpy(dtype=float)
-        if len(x) <= x.shape[1] + 1:
+        if len(x) < MIN_DAYS:
             return None
         binary = np.isin(inputs.columns[varying], BINARY_INPUTS)
         scaler = InvariantScaler.fit(x[:, ~binary])
@@ -153,7 +168,7 @@ class Lear:
             for notice in LARS_NOTICES:
                 warnings.filterwarnings("ignore", message=notice, category=ConvergenceWarning)
             for hour in CLOCK_HOURS:
-                model = LassoLarsIC(criterion="aic", max_iter=2500)  # type: ignore[no-untyped-call]  # scikit-learn is untyped
-                predicted[0, hour] = model.fit(x_scaled, y_scaled[:, hour]).predict(day_scaled)[0]
+                model = fit_lasso_aic(x_scaled, y_scaled[:, hour])
+                predicted[0, hour] = model.predict(day_scaled)[0]  # type: ignore[no-untyped-call]  # scikit-learn is untyped
         result: np.ndarray = price_scaler.inverse(predicted)[0]
         return result

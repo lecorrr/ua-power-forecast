@@ -13,7 +13,8 @@ from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cutoff import information_at
 from ua_power_forecast.errors import DatasetError
 from ua_power_forecast.evaluation import summary
-from ua_power_forecast.gbm import MIN_DAYS, Gbm, gbm_rows
+from ua_power_forecast.features import MIN_DAYS
+from ua_power_forecast.gbm import Gbm, gbm_rows
 
 # Fewer, larger steps than the defaults to keep the tests quick; the code path is the same.
 # The synthetic table has temperature as its only weather variable and Hungary as its neighbour.

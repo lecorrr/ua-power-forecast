@@ -13,6 +13,8 @@ import pandas as pd
 from ua_power_forecast.errors import DatasetError
 
 CLOCK_HOURS = range(24)
+# Eight weeks, the shortest window in the LEAR paper; with fewer days a model learns the noise.
+MIN_DAYS = 56
 
 
 def require_column(frame: pd.DataFrame, name: str, model: str) -> str:

@@ -33,13 +33,11 @@ import pandas as pd
 
 from ua_power_forecast.cutoff import Information
 from ua_power_forecast.errors import DatasetError
-from ua_power_forecast.features import CLOCK_HOURS, daily_matrix, require_column
+from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix, require_column
 
 MODEL = "the gradient-boosting model"
 PRICE_LAGS = (1, 2, 3, 7)
 TARGETS = ("change", "level")
-# Eight weeks, the shortest window in the LEAR paper; with less the trees learn the noise.
-MIN_DAYS = 56
 
 
 def lightgbm_parameters(

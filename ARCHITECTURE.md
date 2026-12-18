@@ -123,22 +123,32 @@ model sees does not change.
   public holiday; and six weekday dummies. That is 223 inputs.
 - **Scaling:** every price and input is centred on its median, divided by its MAD and passed
   through asinh; the forecast is transformed back the same way.
-- **Penalty:** chosen per hour by LARS and the AIC (`LassoLarsIC`).
+- **Penalty:** chosen per hour by LARS and the AIC, with the variance of the scaled prices
+  standing in for the noise variance, as in the paper's code (epftoolbox), which ran on the
+  scikit-learn of its time. scikit-learn 1.0.2 changed `LassoLarsIC` to estimate the noise from
+  a least-squares fit on every input instead: that needs more days than inputs, and with not
+  many more (about 290 complete days for 223 inputs in December 2024, ten months into the
+  forecast archive) the estimate comes out small and the AIC keeps far more inputs. On made-up
+  data shaped like that, the newer estimate sometimes kept 80 inputs and the reference one never
+  more than 24. The first validation run, made with the newer estimate, scored LEAR at an rMAE
+  of 0.976.
 - **Fitting:** every day, on the last 364 and the last 728 days, keeping only days with every
-  input and price present. The forecast is the mean of the two.
+  input and price present, and leaving out a window with fewer than 56 such days. The forecast
+  is the mean of the windows fitted.
 
 Where it differs from the paper, and why:
 
 - The paper's exogenous inputs were load and renewables forecasts, which Ukraine does not publish;
   weather forecasts, the neighbours' prices and the caps take their place.
-- The paper also averages 8- and 12-week windows. LARS with the AIC needs more days than inputs to
-  estimate the noise variance, so a window without enough complete days is left out. Until the
-  forecast weather archive has a year behind it, both windows hold the same days.
+- The paper averages windows of 8 and 12 weeks and of three and four years. The Ukrainian history
+  is too short for the long ones, so one and two years take their place; the short ones are not
+  used yet, and whether they help after a cap changes is a question for the validation year.
+  Until the forecast archive has a year behind it, both windows hold the same days.
 - Six weekday dummies instead of seven, and holidays instead of days off: with an intercept a
   seventh dummy repeats it, and under martial law "day off" repeats the weekend dummies.
 - LARS warns when inputs are nearly collinear and when its path nears a perfect fit. Both happen
-  far beyond the penalty the AIC picks: on the test data it kept 18 to 44 inputs, and the
-  warnings started past 120. Those two messages are silenced; every other warning still shows.
+  far beyond the penalty the AIC picks: it kept at most 24 inputs in the comparison above, and
+  the warnings start past 120. Those two messages are silenced; every other warning still shows.
 - An input missing on the forecast day takes its median over the window; a day that no window
   can be fitted for gets no forecast, and the scores then leave its hours out for every model.
 

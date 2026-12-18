@@ -63,6 +63,8 @@ def raw_key(zone: str, month: date) -> str:
 
 
 ENTSOE_RETRY = RetryPolicy(attempts=4, backoff_s=5.0)
+# entsoe-py also counts 527 and 599, its gateway's timeouts, as worth trying again.
+ENTSOE_RETRY_STATUSES = RETRY_STATUSES | {527, 599}
 
 
 def download_month(
@@ -84,7 +86,7 @@ def download_month(
             return NO_DATA
         except requests.HTTPError as error:
             status = error.response.status_code if error.response is not None else None
-            if status not in RETRY_STATUSES or attempt == policy.attempts:
+            if status not in ENTSOE_RETRY_STATUSES or attempt == policy.attempts:
                 raise SourceError(f"ENTSO-E prices for {zone} {month:%Y-%m}: {error}") from None
             reason = f"answered HTTP {status}"
         except (requests.Timeout, requests.ConnectionError) as error:

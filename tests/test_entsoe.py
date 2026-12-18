@@ -166,6 +166,20 @@ def test_rate_limits_and_outages_are_retried_with_growing_waits(sleep: SleepLog)
     assert sleep.waits == [5.0, 10.0]
 
 
+def test_answers_that_entsoe_py_gives_up_on_are_retried_as_well(sleep: SleepLog) -> None:
+    class Gateway(FakeClient):
+        def query_day_ahead_prices(
+            self, country_code: str, start: pd.Timestamp, end: pd.Timestamp
+        ) -> str:
+            self.calls.append((country_code, start, end))
+            if len(self.calls) < 3:
+                raise http_error(599 if len(self.calls) == 1 else 527)
+            return HU_XML.decode("utf-8")
+
+    assert entsoe.download_month(Gateway({}), "PL", date(2025, 12, 1), sleep=sleep) == HU_XML
+    assert sleep.waits == [5.0, 10.0]
+
+
 def test_other_http_errors_fail_at_once_and_persistent_outages_fail_in_the_end(
     sleep: SleepLog,
 ) -> None:

@@ -6,16 +6,16 @@ import numpy as np
 import pandas as pd
 import pytest
 from helpers import poisoned_after_close
+from sklearn.linear_model import lars_path
 
 from ua_power_forecast.backtest import run_backtest
 from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cutoff import information_at
 from ua_power_forecast.errors import DatasetError
 from ua_power_forecast.evaluation import summary
-from ua_power_forecast.lear import InvariantScaler, Lear, lear_inputs
+from ua_power_forecast.lear import InvariantScaler, Lear, fit_lasso_aic, lear_inputs
 
 # The synthetic table has one weather variable, temperature, and Hungary as its neighbour.
-# A 200-day window fits on it: LARS with the AIC needs more complete days than LEAR's 175 inputs.
 SMALL = Lear(windows=(200,), weather=("temperature_2m",))
 
 
@@ -99,3 +99,37 @@ def test_an_input_the_table_lacks_is_named(spring: pd.DataFrame) -> None:
 
     with pytest.raises(DatasetError, match="'snow_depth__forecast_d2'"):
         model.forecast(information_at(spring, date(2026, 3, 20)))
+
+
+def test_the_penalty_is_the_one_the_papers_code_chose() -> None:
+    # Nearly as many inputs as days, as in the real archive's first months.
+    rng = np.random.default_rng(3)
+    x = rng.normal(size=(80, 60))
+    y = x[:, :3] @ np.array([2.0, -1.0, 0.5]) + rng.normal(size=80)
+
+    model = fit_lasso_aic(x, y)
+
+    # scikit-learn before 1.0.2, which the paper's code (epftoolbox) ran on: the AIC with the
+    # variance of the target standing in for the noise.
+    centred_x, centred_y = x - x.mean(axis=0), y - y.mean()
+    alphas, _, coefs = lars_path(centred_x, centred_y, method="lasso", max_iter=2500)
+    mse = ((centred_y[:, None] - centred_x @ coefs) ** 2).mean(axis=0)
+    df = (np.abs(coefs) > np.finfo(float).eps).sum(axis=0)
+    criterion = len(y) * mse / (np.var(y) + np.finfo(np.float64).eps) + 2 * df
+    assert model.alpha_ == pytest.approx(alphas[np.argmin(criterion)])
+
+
+def test_a_constant_price_is_forecast_as_that_price() -> None:
+    x = np.random.default_rng(4).normal(size=(60, 5))
+
+    model = fit_lasso_aic(x, np.full(60, 2.5))
+
+    assert model.predict(x[:3]) == pytest.approx([2.5, 2.5, 2.5])  # type: ignore[no-untyped-call]  # scikit-learn is untyped
+
+
+def test_a_window_with_fewer_days_than_inputs_is_fitted(long_history: pd.DataFrame) -> None:
+    short = Lear(windows=(100,), weather=("temperature_2m",))  # 100 days, 175 inputs
+
+    forecast = short.forecast(information_at(long_history, date(2025, 1, 8)))
+
+    assert np.isfinite(forecast).all()

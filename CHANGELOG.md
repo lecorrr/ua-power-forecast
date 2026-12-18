@@ -30,6 +30,14 @@
   growing waits like an outage. `uapf fetch prices` used to stop with a traceback the first time
   the server was that slow; after four tries it now stops with a message naming the zone and
   month, and running it again resumes where it stopped.
+- ENTSO-E answers 527 and 599, which entsoe-py itself retries, are retried here too once it
+  gives up.
+- LEAR chooses its penalty as the paper's code did: the AIC with the variance of the scaled
+  prices as the noise variance, which scikit-learn used before 1.0.2. Its newer estimate, from a
+  least-squares fit on every input, needs more days than inputs and kept far more inputs with
+  the ten months of forecasts the archive had in December 2024; the first validation run scored
+  LEAR at an rMAE of 0.976 with it. A window now needs 56 complete days, as the trees do
+  (`features.MIN_DAYS`).
 
 ## 0.1.0 - 2026-12-17
 

@@ -18,7 +18,7 @@ from ua_power_forecast.cap_hits import (
 )
 from ua_power_forecast.cutoff import information_at
 from ua_power_forecast.evaluation import brier_diebold_mariano, probability_summary
-from ua_power_forecast.gbm import MIN_DAYS
+from ua_power_forecast.features import MIN_DAYS
 
 # Fewer rounds than the defaults to keep the tests quick; the code path is the same. The
 # synthetic table has temperature as its only weather variable.
