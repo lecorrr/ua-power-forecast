@@ -8,6 +8,7 @@ import hashlib
 import logging
 import os
 import sys
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -16,7 +17,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-from ua_power_forecast import __version__, checks
+from ua_power_forecast import __version__, checks, records
+from ua_power_forecast.analysis import run_summaries
 from ua_power_forecast.backtest import (
     PERIODS,
     TEST,
@@ -107,6 +109,7 @@ class Services:
     entsoe_client: Callable[[str], entsoe.DayAheadClient]
     token: Callable[[], str]
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    provenance: Callable[[], dict[str, object]] = records.provenance
 
 
 def kyiv_today() -> date:
@@ -217,6 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     commands.add_parser("build", help="turn the downloads into the processed tables")
     commands.add_parser("check", help="check files, tables and their contents")
+    commands.add_parser("runs", help="list the saved backtest runs, newest first")
     pack = commands.add_parser("pack", help="make a .tar.gz of the processed tables to share")
     pack.add_argument("--with-raw", action="store_true", help="include the raw downloads")
     backtest = commands.add_parser(
@@ -489,6 +493,7 @@ def _selected(models: list[str]) -> tuple[list[str], list[str], list[str]]:
 
 
 def _backtest(args: argparse.Namespace, store: DataStore, services: Services) -> int:
+    started = time.monotonic()
     dataset = store.read_table("hourly") if store.has_table("hourly") else pd.DataFrame()
     if dataset.empty:
         raise ConfigError("there is no hourly table yet: fetch the prices, then run `uapf build`")
@@ -516,6 +521,7 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         "settings": {model.name: repr(model) for model in models},
         "jobs": args.jobs,
         "data_manifest_sha256": hashlib.sha256(store.manifest_path.read_bytes()).hexdigest(),
+        **services.provenance(),
         "scores": table.to_dict(orient="index"),
         "p_beats_naive": p_values,
     }
@@ -540,10 +546,51 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
     for lines in (cap_lines, range_lines):
         if lines:
             print("\n" + "\n".join(lines))
+    record["duration_s"] = round(time.monotonic() - started, 1)
     folder = save_run(
         store.root / "backtests" / f"{now:%Y%m%dT%H%M%SZ}-{window.name}", results, record
     )
     print(f"saved {folder}")
+    return 0
+
+
+def _duration(seconds: object) -> str:
+    if not isinstance(seconds, int | float) or pd.isna(seconds):
+        return "-"
+    if seconds < 120:
+        return f"{seconds:.0f} s"
+    return f"{seconds / 60:.0f} min" if seconds < 7200 else f"{seconds / 3600:.1f} h"
+
+
+def _runs(store: DataStore) -> int:
+    backtests = store.root / "backtests"
+    runs = run_summaries(backtests)
+    if runs.empty:
+        print(f"no saved runs in {backtests}; run `uapf backtest`")
+        return 0
+
+    def text(value: object, pattern: str = "{}") -> str:
+        return "-" if value is None or pd.isna(value) else pattern.format(value)
+
+    table = pd.DataFrame(
+        {
+            "run": runs["run"],
+            "days": runs["first_day"] + " to " + runs["last_day"],
+            "code": [
+                text(commit, "{:.7}") + ("+" if dirty else "")
+                for commit, dirty in zip(runs["commit"], runs["dirty"], strict=True)
+            ],
+            "data": [text(sha, "{:.8}") for sha in runs["data"]],
+            "time": [_duration(seconds) for seconds in runs["duration_s"]],
+            "best model": [text(name) for name in runs["best_model"]],
+            "MAE": [text(mae, "{:,.1f}") for mae in runs["best_mae"]],
+            "rMAE": [text(rmae, "{:.3f}") for rmae in runs["best_rmae"]],
+            "best range": [text(name) for name in runs["best_range"]],
+            "90% held": [text(cover, "{:.1%}") for cover in runs["range_cover_90"]],
+        }
+    )
+    print(table.to_string(index=False))
+    print("code: + marks changes not yet committed; data: the start of the data manifest's hash")
     return 0
 
 
@@ -557,6 +604,7 @@ def run(argv: Sequence[str] | None = None, services: Services | None = None) -> 
         "fetch": lambda: _fetch(args, store, services),
         "build": lambda: _build(args, store),
         "check": lambda: _check(store),
+        "runs": lambda: _runs(store),
         "pack": lambda: _pack(args, store),
         "backtest": lambda: _backtest(args, store, services),
     }

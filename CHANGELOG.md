@@ -59,6 +59,10 @@
 - The notebook has two more sections, on the price ranges and on averaging the point forecasts,
   and tries recalibrating the cap probabilities; neither averaging nor recalibration paid, and
   both are left out of the models.
+- Part 7 begins. Each run record also keeps the git commit it ran from, whether tracked files
+  differed from it, the Python, library versions, processor and core count, and the run's
+  duration; `uapf runs` lists the saved runs, newest first, with the best point model and range
+  family of each.
 
 ## 0.1.0 - 2026-12-17
 

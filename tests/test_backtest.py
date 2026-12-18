@@ -30,6 +30,10 @@ from ua_power_forecast.errors import BacktestError
 from ua_power_forecast.store import DataStore
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+PROVENANCE: dict[str, object] = {
+    "code": {"git_commit": "c9fe6cc", "git_dirty": False},
+    "environment": {"python": "3.13.7", "cpus": 24},
+}
 
 
 def test_every_hour_of_every_day_gets_a_forecast_from_every_model(spring: pd.DataFrame) -> None:
@@ -148,6 +152,7 @@ def offline(now: datetime = NOW) -> cli.Services:
         entsoe_client=refuse,
         token=refuse,
         now=lambda: now,
+        provenance=lambda: PROVENANCE,
     )
 
 
@@ -180,6 +185,8 @@ def test_backtest_prints_the_scores_and_saves_the_run(
         == hashlib.sha256(store.manifest_path.read_bytes()).hexdigest()
     )
     assert set(record["p_beats_naive"]) == {"naive_d1", "naive_d7"}
+    assert {key: record[key] for key in PROVENANCE} == PROVENANCE
+    assert record["duration_s"] >= 0
     assert pd.read_parquet(folder / "forecasts.parquet")["model"].nunique() == 3
     assert not (store.root / "backtests" / "test-ledger.jsonl").exists()
 
@@ -342,3 +349,39 @@ def test_counts_must_be_positive_whole_numbers(
     with pytest.raises(SystemExit):
         backtest(DataStore(tmp_path / "data"), option, value)
     assert f"{what} must be a whole number of 1 or more; got {value!r}" in capsys.readouterr().err
+
+
+def test_the_runs_command_lists_saved_runs_with_their_code_and_best_scores(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = store_with_hourly(tmp_path, date(2024, 11, 1), date(2024, 12, 20))
+    days = ("--since", "2024-12-02", "--until", "2024-12-03")
+    assert backtest(store, *days, "--models", "naive_d1", "--jobs", "1") == 0
+    capsys.readouterr()
+
+    assert cli.run(["--data-dir", str(store.root), "runs"], services=offline()) == 0
+
+    header, row, note = capsys.readouterr().out.splitlines()
+    assert header.split() == [
+        "run", "days", "code", "data", "time", "best", "model", "MAE", "rMAE", "best", "range",
+        "90%", "held",
+    ]  # fmt: skip
+    manifest = hashlib.sha256(store.manifest_path.read_bytes()).hexdigest()
+    words = row.split()
+    assert words[:6] == [
+        "20261218T090000Z-custom", "2024-12-02", "to", "2024-12-03", "c9fe6cc", manifest[:8],
+    ]  # fmt: skip
+    assert words[6].isdigit()  # seconds, however fast the machine
+    assert words[7] == "s"
+    assert words[-2:] == ["-", "-"]  # no range family ran
+    assert note.startswith("code: + marks changes not yet committed")
+
+
+def test_the_runs_command_says_when_there_are_none(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = DataStore(tmp_path / "data")
+
+    assert cli.run(["--data-dir", str(store.root), "runs"], services=offline()) == 0
+
+    assert "no saved runs in" in capsys.readouterr().out

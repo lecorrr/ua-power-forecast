@@ -7,7 +7,7 @@ refits the trees for the days it explains, exactly as the backtest did.
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -21,6 +21,63 @@ from ua_power_forecast.evaluation import common_hours
 from ua_power_forecast.gbm import Gbm
 
 Breakdown = Literal["month", "hour", "at_cap"]
+RUN_COLUMNS = (
+    "run",
+    "period",
+    "first_day",
+    "last_day",
+    "commit",
+    "dirty",
+    "data",
+    "duration_s",
+    "best_model",
+    "best_mae",
+    "best_rmae",
+    "best_range",
+    "range_cover_90",
+)
+
+
+def _lowest(
+    scores: Mapping[str, Mapping[str, float]], by: str
+) -> tuple[str | None, dict[str, float]]:
+    """The name and scores of the entry with the lowest `by`; None and nothing when empty."""
+    if not scores:
+        return None, {}
+    name = min(scores, key=lambda entry: scores[entry][by])
+    return name, dict(scores[name])
+
+
+def run_summaries(backtests: Path) -> pd.DataFrame:
+    """One row per saved run, newest first: its days, the code and data it used, how long it
+    took, the point model with the lowest MAE and the range family with the lowest pinball
+    loss. A field the run was saved without, by an older version, is empty."""
+    rows = []
+    for folder in sorted(backtests.glob("*"), reverse=True):
+        if folder.suffix == ".partial" or not (folder / "run.json").is_file():
+            continue
+        record = json.loads((folder / "run.json").read_text(encoding="utf-8"))
+        best_model, model_scores = _lowest(record.get("scores", {}), "mae")
+        best_range, range_scores = _lowest(record.get("range_scores", {}), "pinball")
+        code = record.get("code") or {}
+        rows.append(
+            {
+                "run": folder.name,
+                "period": record.get("period"),
+                "first_day": record.get("first_day"),
+                "last_day": record.get("last_day"),
+                "commit": code.get("git_commit"),
+                "dirty": code.get("git_dirty"),
+                "data": record.get("data_manifest_sha256"),
+                "duration_s": record.get("duration_s"),
+                "best_model": best_model,
+                "best_mae": model_scores.get("mae"),
+                "best_rmae": model_scores.get("rmae"),
+                "best_range": best_range,
+                "range_cover_90": range_scores.get("cover_90"),
+            }
+        )
+    return pd.DataFrame(rows, columns=list(RUN_COLUMNS))
 
 
 def find_run(backtests: Path, period: str, models: Sequence[str]) -> Path:

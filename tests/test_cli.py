@@ -225,3 +225,11 @@ def test_main_exits_with_the_run_result(monkeypatch: pytest.MonkeyPatch, tmp_pat
         cli.main()
 
     assert stopped.value.code == 0
+
+
+@pytest.mark.parametrize(
+    ("seconds", "text"),
+    [(None, "-"), (float("nan"), "-"), (45.4, "45 s"), (1834.5, "31 min"), (9000.0, "2.5 h")],
+)
+def test_run_times_are_shown_in_a_readable_unit(seconds: float | None, text: str) -> None:
+    assert cli._duration(seconds) == text

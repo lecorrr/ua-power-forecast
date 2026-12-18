@@ -13,7 +13,7 @@ The project is built in seven parts:
 | 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | done, run on the validation year |
 | 5 | PyTorch: a benchmark-style network and a sequence model | planned |
 | 6 | Price ranges with measured coverage, an ensemble | done: calibrated ranges; averaging did not pay |
-| 7 | Forecast command, experiment records, client report | planned |
+| 7 | Forecast command, experiment records, client report | experiment records done |
 
 ## Data
 
@@ -42,6 +42,7 @@ uv run uapf build
 uv run uapf check
 uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the processed tables
 uv run uapf backtest          # every model over the validation year, scored and saved
+uv run uapf runs              # the saved runs, newest first
 ```
 
 To get an ENTSO-E token: register on the Transparency Platform, email transparency@entsoe.eu with
@@ -92,6 +93,12 @@ over the five quantiles with a Diebold-Mariano test on it against the naive rang
 
 The command prints MAE, RMSE, sMAPE, rMAE and a Diebold-Mariano p-value against `naive` for each
 price model. See [ARCHITECTURE.md](ARCHITECTURE.md) for what a forecast may know and why.
+
+Each run is saved in `data/backtests/` with its forecasts and a record of what made them: the
+days, the models and their settings, the SHA-256 of the data manifest, the git commit (marked
+when tracked files had changed since), the Python, libraries, processor and core count, the time
+it took, and every score. `uv run uapf runs` lists the saved runs, newest first, with the best
+point model and range family of each.
 
 ## Results so far
 

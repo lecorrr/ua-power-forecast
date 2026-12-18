@@ -8,7 +8,13 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from ua_power_forecast.analysis import error_breakdown, find_run, mean_abs_shap, read_run
+from ua_power_forecast.analysis import (
+    error_breakdown,
+    find_run,
+    mean_abs_shap,
+    read_run,
+    run_summaries,
+)
 from ua_power_forecast.errors import BacktestError
 from ua_power_forecast.gbm import Gbm
 
@@ -102,3 +108,65 @@ def test_mean_abs_shap_averages_the_explanations(long_history: pd.DataFrame) -> 
     assert (importance >= 0).all()
     assert {"price_d1", "hour", "weekday", "temperature_2m"} <= set(importance.index)
     assert "forecast" not in importance.index
+
+
+def save_record(backtests: Path, name: str, record: dict[str, object]) -> None:
+    (backtests / name).mkdir(parents=True)
+    (backtests / name / "run.json").write_text(json.dumps(record))
+
+
+def test_runs_are_summed_up_newest_first_with_their_best_scores(tmp_path: Path) -> None:
+    save_record(
+        tmp_path,
+        "20261218T120000Z-validation",
+        {
+            "period": "validation",
+            "first_day": "2024-12-01",
+            "last_day": "2025-11-30",
+            "data_manifest_sha256": "874a56cd" * 8,
+            "code": {"git_commit": "c9fe6cc1" * 5, "git_dirty": True},
+            "duration_s": 1834.5,
+            "scores": {
+                "naive": {"mae": 939.1, "rmae": 1.0},
+                "gbm": {"mae": 820.8, "rmae": 0.874},
+                "gbm+cap": {"mae": 809.9, "rmae": 0.862},
+            },
+            "range_scores": {
+                "naive": {"pinball": 338.7, "cover_90": 0.851},
+                "gbm+cap+cqr": {"pinball": 258.1, "cover_90": 0.899},
+            },
+        },
+    )
+    # Saved by an older version, without the code, the duration or ranges.
+    save_record(
+        tmp_path,
+        "20261217T090000Z-custom",
+        {"period": "custom", "first_day": "2025-01-01", "scores": {"naive": {"mae": 500.0}}},
+    )
+    (tmp_path / "20261218T130000Z-validation.partial").mkdir()  # an unfinished save
+    (tmp_path / "test-ledger.jsonl").write_text("{}\n")
+
+    runs = run_summaries(tmp_path).to_dict(orient="records")
+
+    assert [run["run"] for run in runs] == [
+        "20261218T120000Z-validation",
+        "20261217T090000Z-custom",
+    ]
+    newest, older = runs
+    assert {key: newest[key] for key in ("commit", "dirty", "duration_s")} == {
+        "commit": "c9fe6cc1" * 5,
+        "dirty": True,
+        "duration_s": 1834.5,
+    }
+    assert (newest["best_model"], newest["best_mae"], newest["best_rmae"]) == (
+        "gbm+cap",
+        809.9,
+        0.862,
+    )
+    assert (newest["best_range"], newest["range_cover_90"]) == ("gbm+cap+cqr", 0.899)
+    assert older["best_model"] == "naive"
+    assert all(pd.isna(older[key]) for key in ("commit", "duration_s", "best_range", "last_day"))
+
+
+def test_a_folder_without_runs_sums_up_to_nothing(tmp_path: Path) -> None:
+    assert run_summaries(tmp_path / "backtests").empty

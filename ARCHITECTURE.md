@@ -23,7 +23,8 @@
 | `gbm` | Gradient-boosted trees (LightGBM) for all 24 hours at once, and SHAP explanations of their forecasts | `cutoff`, `features`, `errors` |
 | `cap_hits` | Hours at the maximum cap: the event, a base rate, a LightGBM classifier, and cap-aware price forecasts | `cutoff`, `errors`, `evaluation`, `features`, `gbm` |
 | `ranges` | Price ranges from five quantiles of each hour's price: the naive range, cap-aware quantiles, calibration | `baselines`, `cap_hits`, `cutoff`, `errors`, `features` |
-| `analysis` | Finding saved runs, breakdowns of them by month, hour and the cap, and SHAP summaries, for the notebooks | `cap_hits`, `cutoff`, `errors`, `evaluation`, `gbm` |
+| `records` | What a run was made with: the git commit, the Python, the libraries and the machine | |
+| `analysis` | Finding and listing saved runs, breakdowns of them by month, hour and the cap, and SHAP summaries, for the notebooks | `cap_hits`, `cutoff`, `errors`, `evaluation`, `gbm` |
 | `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; coverage, width, Winkler score and pinball loss of ranges; the Diebold-Mariano test | `errors` |
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
@@ -112,7 +113,12 @@ model sees does not change.
   each, started fresh rather than forked, with one thread each for the numerical libraries; the
   result is the same as with one process, and a test checks that.
 - **Every run is kept.** `data/backtests/<time>-<period>/` holds the forecasts and `run.json`
-  with the version, the SHA-256 of the data manifest, the scores and the p-values.
+  with the version, the SHA-256 of the data manifest, the scores and the p-values. Two scores
+  compare only when the data, the code and the libraries match, so the record also keeps the git
+  commit, whether tracked files differed from it, and the Python, library versions, processor
+  and core count, with the run's duration for choosing `--jobs`. The commit comes from `git` in
+  the checkout the package runs from; an installed copy, or a machine without git, records
+  none rather than a guess.
 
 ## LEAR
 
