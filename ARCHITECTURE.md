@@ -16,10 +16,14 @@
 | `caps` | The price cap table and its lookup | `errors` |
 | `checks` | Findings about files and tables | `contracts`, `store` |
 | `dataset` | The hourly table that notebooks and models start from | `caps`, `days`, `contracts` |
-| `cli` | The `uapf` command; wires sources, store and checks | everything |
+| `cutoff` | What a forecast for a delivery day may know when its auction closes | `contracts`, `dataset`, `errors` |
+| `baselines` | Naive forecasts: an earlier day's prices, clock hour by clock hour | `cutoff` |
+| `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; the Diebold-Mariano test | `errors` |
+| `backtest` | The validation and test years, the day-by-day loop, saved runs, the test ledger | `cutoff`, `errors` |
+| `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
 
 The sources never import each other. Only `cli` creates network clients, so every module below
-it runs on recorded data in the tests.
+it runs on recorded data in the tests. Models see the hourly table only through `cutoff`.
 
 ## Data flow
 
@@ -60,25 +64,51 @@ NBU JSON ────────┘                                            
   when NEURC set none. A Ukrainian price published in euros is converted with the NBU rate of its
   Kyiv date and the published currency is kept next to it.
 
-## Timing rules for features (used from part 3)
+## What a forecast may know
 
-The day-ahead auction for delivery day D closes at 12:00 Kyiv time on D-1. A forecast for D may use:
+The day-ahead auction for delivery day D closes at 12:00 Kyiv time on D-1. `cutoff.information_at`
+gives a model the hourly table as it could be seen at that moment:
 
-- Ukrainian and neighbour prices up to and including day D-1, which were published on D-2.
-- The NBU rate in force on D-1.
-- The calendar and the caps for D, which are known in advance.
-- Weather forecasts that existed before the close. Open-Meteo's `previous_day1` value for an hour
-  is the forecast made 24 hours before that hour, which for the later hours of D is after the
-  close; `previous_day2`, made 48 hours before, always predates it. The feature code picks, hour
-  by hour, the newest lead that was surely published before the close.
+| Columns | Known at the close |
+|---|---|
+| Ukrainian and neighbour prices, the NBU euro rate | for delivery days up to D-1 (D's rate is set in the afternoon of D-1) |
+| Calendar and price caps | for D as well: they are known in advance |
+| A weather forecast made N days ahead | if it started N x 24 hours before its hour and was out 6 hours later, by the close: two days ahead always, one day ahead for hours up to 06:00 of D |
+| Actual weather | for hours at least a week before the close: the archive lags real time |
+| Any other column | refused until a rule is added, so a new column cannot leak by default |
 
-Actual weather and same-day neighbour prices stay in the hourly table for analysis (what a perfect
-weather forecast would be worth) and are never features.
+Open-Meteo defines `previous_day1` as the value predicted 24 hours before its hour; six hours is
+a conservative bound on how long a model run takes to be published. What the day itself will bring
+(its prices, its actual weather) stays in the hourly table for scoring and analysis, never as
+input. A test replaces everything published after the close with nonsense and checks that what a
+model sees does not change.
+
+## Backtesting
+
+`uapf backtest` forecasts every day of a period with every model, each day seeing only what
+`information_at` allows, and scores the forecasts against the prices:
+
+- **Two years, two jobs.** Models are compared and tuned on the validation year, December 2024
+  to November 2025. The test year after it, December 2025 to November 2026, gives the final word.
+  The forecast weather archive starts in February 2024, so models that use it have ten months of
+  history before the validation year begins.
+- **The test year is opened rarely, and on record.** Every run that touches it is appended to
+  `data/backtests/test-ledger.jsonl`, and the command says how many runs used it before.
+- **Scores.** MAE and RMSE in UAH/MWh, sMAPE, and rMAE, the MAE relative to `naive`, as defined by
+  Lago et al. (2021). Every model is scored on the hours all of them cover.
+- **Significance.** The one-sided multivariate Diebold-Mariano test of Lago et al.: a p-value
+  below 0.05 says a model beats `naive` by more than chance.
+- **Baselines.** `naive` repeats a week earlier for Mondays and weekends and the day before
+  otherwise; `naive_d1` and `naive_d7` always repeat one day or one week earlier. Prices are
+  matched by clock hour: a repeated autumn 03:00 is averaged, a skipped spring 03:00 takes the mean
+  of its neighbours.
+- **Every run is kept.** `data/backtests/<time>-<period>/` holds the forecasts and `run.json`
+  with the version, the SHA-256 of the data manifest, the scores and the p-values.
 
 ## Open questions
 
-- In which currency ENTSO-E publishes the Ukrainian prices, and from which date; `uapf check`
-  reports it once the first download is in.
+- Whether ENTSO-E's Ukrainian prices are complete. Its website shows UA_IPS prices hourly in
+  UAH/MWh from 1 January 2023; the first full download checks every hour.
 - Whether the cap table matches the prices. A price above its cap is an error in `uapf check`,
   so the first full price download tests the table hour by hour.
 - In October 2026 NEURC announced a draft change to the caps. A new decision means a new row.

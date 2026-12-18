@@ -2,7 +2,7 @@
 
 It holds the data as it was eventually observed: actual weather next to the forecasts, and
 neighbour prices of the same hour. What a forecast may use at the auction close is decided by
-the feature code, not here; that is why both actuals and forecasts are kept.
+`cutoff.information_at`, not here; that is why both actuals and forecasts are kept.
 """
 
 from __future__ import annotations

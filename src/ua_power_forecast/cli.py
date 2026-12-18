@@ -1,21 +1,31 @@
-"""The `uapf` command: fetch the sources, build the tables, check them and pack them."""
+"""The `uapf` command: fetch the sources, build the tables, check and pack them, and backtest."""
 
 from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import logging
 import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import requests
 
 from ua_power_forecast import __version__, checks
+from ua_power_forecast.backtest import (
+    PERIODS,
+    TEST,
+    record_test_use,
+    run_backtest,
+    save_run,
+)
+from ua_power_forecast.backtest import window as backtest_window
+from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.caps import load_caps
 from ua_power_forecast.contracts import (
     KYIV,
@@ -26,6 +36,7 @@ from ua_power_forecast.contracts import (
 )
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ConfigError, UapfError
+from ua_power_forecast.evaluation import diebold_mariano, summary
 from ua_power_forecast.periods import Period
 from ua_power_forecast.sources import entsoe, nbu, open_meteo
 from ua_power_forecast.sources.http import FetchOptions
@@ -44,6 +55,7 @@ class Services:
     session: Callable[[], requests.Session]
     entsoe_client: Callable[[str], entsoe.DayAheadClient]
     token: Callable[[], str]
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
 def kyiv_today() -> date:
@@ -78,6 +90,16 @@ def _date(text: str) -> date:
         return date.fromisoformat(text)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{text!r} is not a date like 2024-01-31") from None
+
+
+def _models(text: str) -> list[str]:
+    names = [name.strip() for name in text.split(",") if name.strip()]
+    unknown = sorted(set(names) - set(BASELINES))
+    if not names or unknown:
+        raise argparse.ArgumentTypeError(
+            f"models must come from {','.join(BASELINES)}; got {text!r}"
+        )
+    return names
 
 
 def _zones(text: str) -> list[str]:
@@ -131,6 +153,22 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("check", help="check files, tables and their contents")
     pack = commands.add_parser("pack", help="make a .tar.gz of the processed tables to share")
     pack.add_argument("--with-raw", action="store_true", help="include the raw downloads")
+    backtest = commands.add_parser(
+        "backtest", help="forecast each day of a period with only what was known at its close"
+    )
+    backtest.add_argument(
+        "--period", choices=sorted(PERIODS), default="validation", help="(default validation)"
+    )
+    backtest.add_argument(
+        "--since", type=_date, default=None, help="first day, if not the period's"
+    )
+    backtest.add_argument("--until", type=_date, default=None, help="last day, if not the period's")
+    backtest.add_argument(
+        "--models",
+        type=_models,
+        default=list(BASELINES),
+        help=f"comma-separated models (default {','.join(BASELINES)}); naive is always run",
+    )
     return parser
 
 
@@ -194,22 +232,82 @@ def _check(store: DataStore) -> int:
     return 1 if errors else 0
 
 
+def _pack(args: argparse.Namespace, store: DataStore) -> int:
+    path = store.pack(with_raw=args.with_raw)
+    print(f"packed {path} ({path.stat().st_size / 1e6:.1f} MB)")
+    return 0
+
+
+def _scores_text(table: pd.DataFrame, p_values: dict[str, float]) -> list[str]:
+    lines = [
+        f"{'model':<10}{'hours':>8}{'MAE':>10}{'RMSE':>10}{'sMAPE':>8}{'rMAE':>8}  p (beats naive)"
+    ]
+    for model, row in table.iterrows():
+        p_value = f"{p_values[str(model)]:.3f}" if str(model) in p_values else "-"
+        lines.append(
+            f"{model!s:<10}{int(row['hours']):>8,}{row['mae']:>10.1f}{row['rmse']:>10.1f}"
+            f"{row['smape']:>7.1f}%{row['rmae']:>8.3f}  {p_value}"
+        )
+    return lines
+
+
+def _backtest(args: argparse.Namespace, store: DataStore, services: Services) -> int:
+    dataset = store.read_table("hourly") if store.has_table("hourly") else pd.DataFrame()
+    if dataset.empty:
+        raise ConfigError("there is no hourly table yet: fetch the prices, then run `uapf build`")
+    window = backtest_window(PERIODS[args.period], args.since, args.until)
+    days = window.days()
+    names = list(dict.fromkeys(["naive", *args.models]))
+    results = run_backtest(dataset, [BASELINES[name] for name in names], days)
+    table = summary(results, names, baseline="naive")
+    p_values = (
+        {name: diebold_mariano(results, "naive", name) for name in names if name != "naive"}
+        if len(days) >= 2
+        else {}
+    )
+    now = services.now()
+    record = {
+        "created_utc": now.isoformat(),
+        "uapf_version": __version__,
+        "period": window.name,
+        "first_day": window.first,
+        "last_day": window.last,
+        "models": names,
+        "data_manifest_sha256": hashlib.sha256(store.manifest_path.read_bytes()).hexdigest(),
+        "scores": table.to_dict(orient="index"),
+        "p_beats_naive": p_values,
+    }
+    print(f"{window.name}: {window.first} to {window.last}, {len(days)} days")
+    if TEST.overlaps(days):
+        ledger = store.root / "backtests" / "test-ledger.jsonl"
+        earlier = record_test_use(
+            ledger, {k: record[k] for k in ("created_utc", "first_day", "last_day", "models")}
+        )
+        times = "once" if earlier == 1 else f"{earlier} times"
+        print(f"this run uses the test period; earlier runs used it {times}")
+    print("\n".join(_scores_text(table, p_values)))
+    folder = save_run(
+        store.root / "backtests" / f"{now:%Y%m%dT%H%M%SZ}-{window.name}", results, record
+    )
+    print(f"saved {folder}")
+    return 0
+
+
 def run(argv: Sequence[str] | None = None, services: Services | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     store = DataStore(args.data_dir.resolve())
     log.info("data folder: %s", store.root)
     services = services or default_services()
+    commands: dict[str, Callable[[], int]] = {
+        "fetch": lambda: _fetch(args, store, services),
+        "build": lambda: _build(args, store),
+        "check": lambda: _check(store),
+        "pack": lambda: _pack(args, store),
+        "backtest": lambda: _backtest(args, store, services),
+    }
     try:
-        if args.command == "fetch":
-            return _fetch(args, store, services)
-        if args.command == "build":
-            return _build(args, store)
-        if args.command == "check":
-            return _check(store)
-        path = store.pack(with_raw=args.with_raw)
-        print(f"packed {path} ({path.stat().st_size / 1e6:.1f} MB)")
-        return 0
+        return commands[args.command]()
     except UapfError as error:
         print(f"uapf: {error}", file=sys.stderr)
         return 1

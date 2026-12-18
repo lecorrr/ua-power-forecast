@@ -1,0 +1,198 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
+from typing import NoReturn
+
+import numpy as np
+import pandas as pd
+import pytest
+from helpers import synthetic_hourly
+
+from ua_power_forecast import cli
+from ua_power_forecast.backtest import (
+    PERIODS,
+    RESULT_COLUMNS,
+    TEST,
+    VALIDATION,
+    Period,
+    record_test_use,
+    run_backtest,
+    save_run,
+    window,
+)
+from ua_power_forecast.baselines import BASELINES
+from ua_power_forecast.cutoff import Information
+from ua_power_forecast.errors import BacktestError
+from ua_power_forecast.store import DataStore
+
+NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+
+
+def test_every_hour_of_every_day_gets_a_forecast_from_every_model(spring: pd.DataFrame) -> None:
+    days = Period("custom", date(2026, 3, 25), date(2026, 3, 31)).days()  # 29 March has 23 hours
+    hours = spring.loc[spring["local_date"].isin(days)].set_index("hour_utc")
+
+    results = run_backtest(spring, list(BASELINES.values()), days)
+
+    assert list(results.columns) == list(RESULT_COLUMNS)
+    assert len(results) == len(hours) * len(BASELINES)
+    naive = results[results["model"] == "naive"].set_index("hour_utc")
+    pd.testing.assert_series_equal(naive["actual"], hours["price_uah"], check_names=False)
+
+
+def test_days_missing_from_the_table_are_refused_before_any_forecast(spring: pd.DataFrame) -> None:
+    days = [date(2026, 4, 10), date(2026, 4, 11), date(2026, 4, 12)]
+
+    with pytest.raises(BacktestError, match="no hours on 2 of the 3 days, the first is 2026-04-11"):
+        run_backtest(spring, [BASELINES["naive"]], days)
+
+
+@pytest.mark.parametrize(("models", "days"), [([], [date(2026, 3, 20)]), (["naive"], [])])
+def test_a_backtest_needs_a_model_and_a_day(
+    spring: pd.DataFrame, models: list[str], days: list[date]
+) -> None:
+    with pytest.raises(BacktestError, match="at least one model and one day"):
+        run_backtest(spring, [BASELINES[name] for name in models], days)
+
+
+@dataclass(frozen=True)
+class Fixed:
+    """A model that returns the same values whatever it is told."""
+
+    name: str
+    values: tuple[float, ...]
+
+    def forecast(self, information: Information) -> np.ndarray:
+        return np.array(self.values)
+
+
+@pytest.mark.parametrize(
+    ("values", "message"),
+    [
+        ((1.0, 2.0, 3.0), "fixed gave 3 values for the 24 hours of 2026-03-20"),
+        ((np.inf,) * 24, "fixed gave an infinite forecast for 2026-03-20"),
+    ],
+)
+def test_output_that_is_not_a_forecast_is_refused(
+    spring: pd.DataFrame, values: tuple[float, ...], message: str
+) -> None:
+    with pytest.raises(BacktestError, match=message):
+        run_backtest(spring, [Fixed("fixed", values)], [date(2026, 3, 20)])
+
+
+def test_the_test_year_follows_the_validation_year() -> None:
+    assert VALIDATION.last + timedelta(days=1) == TEST.first
+    assert len(VALIDATION.days()) == len(TEST.days()) == 365
+    assert set(PERIODS) == {"validation", "test"}
+
+
+def test_a_window_is_the_period_itself_or_custom_days() -> None:
+    assert window(VALIDATION) is VALIDATION
+    assert window(VALIDATION, VALIDATION.first, VALIDATION.last) is VALIDATION
+    assert window(VALIDATION, until=date(2024, 12, 31)) == Period(
+        "custom", date(2024, 12, 1), date(2024, 12, 31)
+    )
+    with pytest.raises(BacktestError, match="end on 2024-12-01, before it starts on 2025-01-01"):
+        window(VALIDATION, date(2025, 1, 1), date(2024, 12, 1))
+
+
+def test_a_run_is_saved_whole_or_not_at_all(tmp_path: Path, spring: pd.DataFrame) -> None:
+    results = run_backtest(spring, [BASELINES["naive"]], [date(2026, 3, 20)])
+
+    folder = save_run(tmp_path / "backtests" / "run", results, {"models": ["naive"]})
+
+    assert sorted(path.name for path in folder.iterdir()) == ["forecasts.parquet", "run.json"]
+    assert not (tmp_path / "backtests" / "run.partial").exists()
+    with pytest.raises(BacktestError, match="already exists"):
+        save_run(folder, results, {})
+
+
+def test_the_ledger_counts_the_earlier_uses_of_the_test_period(tmp_path: Path) -> None:
+    ledger = tmp_path / "test-ledger.jsonl"
+
+    assert record_test_use(ledger, {"run": 1}) == 0
+    assert record_test_use(ledger, {"run": 2}) == 1
+    assert [json.loads(line)["run"] for line in ledger.read_text().splitlines()] == [1, 2]
+
+
+# -- the command ------------------------------------------------------------------------------
+
+
+def offline(now: datetime = NOW) -> cli.Services:
+    """Services for a command that must not touch the network."""
+
+    def refuse(*_: object) -> NoReturn:
+        raise AssertionError("a backtest must not use the network")
+
+    return cli.Services(
+        today=now.date,
+        session=refuse,
+        entsoe_client=refuse,
+        token=refuse,
+        now=lambda: now,
+    )
+
+
+def store_with_hourly(tmp_path: Path, first: date, last: date) -> DataStore:
+    store = DataStore(tmp_path / "data")
+    store.write_table("hourly", synthetic_hourly(first, last))
+    return store
+
+
+def backtest(store: DataStore, *args: str, now: datetime = NOW) -> int:
+    return cli.run(["--data-dir", str(store.root), "backtest", *args], services=offline(now))
+
+
+def test_backtest_prints_the_scores_and_saves_the_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = store_with_hourly(tmp_path, date(2024, 11, 1), date(2024, 12, 20))
+
+    assert backtest(store, "--since", "2024-12-02", "--until", "2024-12-15") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert "custom: 2024-12-02 to 2024-12-15, 14 days" in lines
+    assert [line.split()[0] for line in lines[2:5]] == ["naive", "naive_d1", "naive_d7"]
+    folder = store.root / "backtests" / "20261218T090000Z-custom"
+    record = json.loads((folder / "run.json").read_text())
+    assert record["models"] == ["naive", "naive_d1", "naive_d7"]
+    assert (
+        record["data_manifest_sha256"]
+        == hashlib.sha256(store.manifest_path.read_bytes()).hexdigest()
+    )
+    assert set(record["p_beats_naive"]) == {"naive_d1", "naive_d7"}
+    assert pd.read_parquet(folder / "forecasts.parquet")["model"].nunique() == 3
+    assert not (store.root / "backtests" / "test-ledger.jsonl").exists()
+
+
+def test_each_run_that_touches_the_test_period_is_counted(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = store_with_hourly(tmp_path, date(2025, 11, 15), date(2025, 12, 10))
+    days = ("--since", "2025-11-28", "--until", "2025-12-05", "--models", "naive")
+
+    assert backtest(store, *days) == 0
+    assert backtest(store, *days, now=NOW + timedelta(minutes=5)) == 0
+
+    out = capsys.readouterr().out
+    assert "this run uses the test period; earlier runs used it 0 times" in out
+    assert "this run uses the test period; earlier runs used it once" in out
+
+
+def test_without_an_hourly_table_the_command_says_what_to_do(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert backtest(DataStore(tmp_path / "data")) == 1
+    assert "fetch the prices, then run `uapf build`" in capsys.readouterr().err
+
+
+def test_an_unknown_model_is_refused_with_the_known_ones(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        backtest(DataStore(tmp_path / "data"), "--models", "naive,lear")
+    assert "models must come from naive,naive_d1,naive_d7" in capsys.readouterr().err

@@ -9,7 +9,7 @@ The project is built in seven parts. This release holds the first: the data.
 |---|---|---|
 | 1 | Data: prices, weather, euro rate, calendar, price caps; checks; packing | done in 0.1.0 |
 | 2 | Exploration notebooks | next |
-| 3 | Backtesting with a noon cutoff, naive baselines, significance tests | planned |
+| 3 | Backtesting with a noon cutoff, naive baselines, significance tests | in progress |
 | 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | planned |
 | 5 | PyTorch: a benchmark-style network and a sequence model | planned |
 | 6 | Price ranges with measured coverage, an ensemble | planned |
@@ -40,6 +40,7 @@ uv run uapf fetch prices      # asks for the ENTSO-E token without showing it
 uv run uapf build
 uv run uapf check
 uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the processed tables
+uv run uapf backtest          # naive baselines over the validation year, scored and saved
 ```
 
 To get an ENTSO-E token: register on the Transparency Platform, email transparency@entsoe.eu with
@@ -51,6 +52,21 @@ Fetching is incremental: a month (a year for rates) is downloaded once it has se
 afterwards; the current month is downloaded again on every run. `--refresh` downloads everything
 again, `--since`/`--until` narrow the period.
 
+## Backtesting
+
+Each day of a period is forecast with only what was known when its auction closed, at 12:00 Kyiv
+time the day before. Models are compared on the validation year; the test year after it is for
+the final word, and every run that touches it is recorded:
+
+```bash
+uv run uapf backtest                                  # validation year, all baselines
+uv run uapf backtest --since 2025-03-01 --until 2025-03-31 --models naive,naive_d7
+uv run uapf backtest --period test                    # recorded in the test ledger
+```
+
+The command prints MAE, RMSE, sMAPE, rMAE and a Diebold-Mariano p-value against `naive` for each
+model. See [ARCHITECTURE.md](ARCHITECTURE.md) for what a forecast may know and why.
+
 ## The data folder
 
 ```
@@ -60,6 +76,7 @@ data/
                 values no weather can have, emptied at build and listed by `uapf check`
   manifest.json SHA-256, size, time and request of every file
   packs/        archives made by `uapf pack`
+  backtests/    one folder per `uapf backtest` run, and the ledger of runs on the test year
 ```
 
 Every file is written to a temporary name and renamed into place, and `uapf check` compares each

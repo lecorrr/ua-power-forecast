@@ -21,6 +21,7 @@ import requests
 
 from ua_power_forecast.contracts import (
     ACTUAL,
+    ACTUAL_WEATHER_DELAY_DAYS,
     FORECAST_LEAD_DAYS,
     WEATHER_COLUMNS,
     WEATHER_FORECAST_START,
@@ -39,8 +40,6 @@ log = logging.getLogger(__name__)
 SOURCE = "open-meteo"
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 PREVIOUS_RUNS_URL = "https://previous-runs-api.open-meteo.com/v1/forecast"
-# The reanalysis reaches up to about five days ago; a week keeps clear of its edge.
-ARCHIVE_DELAY_DAYS = 7
 FORECAST_SUFFIX = "_previous_day"
 
 
@@ -83,7 +82,7 @@ class Request:
 def plan_requests(locations: Sequence[Location], period: Period) -> list[Request]:
     """Monthly requests for actuals up to the archive's edge and for forecasts from 2024 on."""
     planned: list[Request] = []
-    actual_until = min(period.until, period.today - timedelta(days=ARCHIVE_DELAY_DAYS))
+    actual_until = min(period.until, period.today - timedelta(days=ACTUAL_WEATHER_DELAY_DAYS))
     forecast_since = max(period.since, WEATHER_FORECAST_START)
     for location in locations:
         if actual_until >= period.since:
@@ -105,7 +104,7 @@ def _monthly(kind: str, location: Location, since: date, until: date) -> list[Re
 def is_settled(request: Request, today: date) -> bool:
     """A stored month is kept once it is complete and the source has stopped changing it."""
     month_end = next_month(request.start.replace(day=1)) - timedelta(days=1)
-    margin = ARCHIVE_DELAY_DAYS + 3 if request.kind == ACTUAL else 2
+    margin = ACTUAL_WEATHER_DELAY_DAYS + 3 if request.kind == ACTUAL else 2
     return request.end == month_end and month_end + timedelta(days=margin) <= today
 
 

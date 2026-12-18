@@ -15,3 +15,11 @@ class SourceError(UapfError):
 
 class StoreError(UapfError):
     """A stored file is missing, truncated or does not match its manifest entry."""
+
+
+class DatasetError(UapfError):
+    """The hourly table lacks the hours asked for, or has a column no rule covers."""
+
+
+class BacktestError(UapfError):
+    """A backtest cannot run as asked, or a model returned something that is not a forecast."""

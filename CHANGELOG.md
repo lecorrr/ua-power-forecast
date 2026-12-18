@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Part 3 begins. `cutoff.information_at` gives each forecast only what was published by its
+  auction close and refuses columns without a publication rule; a test replaces everything
+  published later with nonsense and checks that nothing a model sees changes.
+- Naive baselines `naive`, `naive_d1` and `naive_d7`, matched by clock hour across clock changes.
+- MAE, RMSE, sMAPE and rMAE on the hours every model covers, and the one-sided multivariate
+  Diebold-Mariano test.
+- `uapf backtest` over the validation or test year or chosen days; each run is saved with the
+  SHA-256 of the data manifest, and every run that touches the test year goes into a ledger.
+
 ## 0.1.0 - 2026-12-17
 
 - Data layer: ENTSO-E day-ahead prices for Ukraine (UA_IPS) and HU, PL, SK, RO; Open-Meteo actual

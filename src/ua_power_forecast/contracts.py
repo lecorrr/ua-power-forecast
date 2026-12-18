@@ -57,6 +57,9 @@ WEATHER_LIMITS: dict[str, tuple[float, float]] = {
     "shortwave_radiation": (0.0, 1500.0),
     "wind_speed_100m": (0.0, 75.0),
 }
+# Open-Meteo's reanalysis reaches up to about five days ago; a week keeps clear of its edge.
+# The fetch stops that early, and a forecast may only use actual weather that old.
+ACTUAL_WEATHER_DELAY_DAYS = 7
 # Forecast lead times in days, from Open-Meteo's archive of previous model runs.
 FORECAST_LEAD_DAYS: tuple[int, ...] = (1, 2)
 
