@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from helpers import FIXED_NOW, SleepLog, synthetic_hourly
+from helpers import FIXED_NOW, SleepLog, synthetic_hourly, with_cap_hits
 
 from ua_power_forecast.store import DataStore
 
@@ -38,3 +38,9 @@ def long_history() -> pd.DataFrame:
     """March 2024 to 10 April 2025: room for a 200-day fitting window, with the clocks going back
     on 27 October 2024 and forward on 30 March 2025."""
     return synthetic_hourly(date(2024, 3, 1), date(2025, 4, 10))
+
+
+@pytest.fixture(scope="session")
+def capped_history(long_history: pd.DataFrame) -> pd.DataFrame:
+    """long_history with most weekday evenings and a few other hours at the maximum cap."""
+    return with_cap_hits(long_history)

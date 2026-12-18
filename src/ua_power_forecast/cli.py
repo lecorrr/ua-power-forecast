@@ -27,6 +27,7 @@ from ua_power_forecast.backtest import (
 )
 from ua_power_forecast.backtest import window as backtest_window
 from ua_power_forecast.baselines import BASELINES
+from ua_power_forecast.cap_hits import CapBaseRate, CapGbm, cap_events
 from ua_power_forecast.caps import load_caps
 from ua_power_forecast.contracts import (
     KYIV,
@@ -37,7 +38,13 @@ from ua_power_forecast.contracts import (
 )
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ConfigError, UapfError
-from ua_power_forecast.evaluation import diebold_mariano, summary
+from ua_power_forecast.evaluation import (
+    brier_diebold_mariano,
+    diebold_mariano,
+    probability_summary,
+    reliability,
+    summary,
+)
 from ua_power_forecast.gbm import Gbm
 from ua_power_forecast.lear import Lear
 from ua_power_forecast.periods import Period
@@ -54,6 +61,10 @@ FORECASTERS: dict[str, Forecaster] = {
     "gbm": Gbm(),
     "gbm_level": Gbm(name="gbm_level", target="level"),
 }
+# Probabilities that an hour clears at the maximum cap, scored apart from the price forecasts.
+CAP_BASELINE = "cap_base_rate"
+CAP_FORECASTERS: dict[str, Forecaster] = {CAP_BASELINE: CapBaseRate(), "cap_gbm": CapGbm()}
+MODEL_NAMES = (*FORECASTERS, *CAP_FORECASTERS)
 
 
 @dataclass
@@ -103,10 +114,10 @@ def _date(text: str) -> date:
 
 def _models(text: str) -> list[str]:
     names = [name.strip() for name in text.split(",") if name.strip()]
-    unknown = sorted(set(names) - set(FORECASTERS))
+    unknown = sorted(set(names) - set(MODEL_NAMES))
     if not names or unknown:
         raise argparse.ArgumentTypeError(
-            f"models must come from {','.join(FORECASTERS)}; got {text!r}"
+            f"models must come from {','.join(MODEL_NAMES)}; got {text!r}"
         )
     return names
 
@@ -185,8 +196,11 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument(
         "--models",
         type=_models,
-        default=list(FORECASTERS),
-        help=f"comma-separated models (default {','.join(FORECASTERS)}); naive is always run",
+        default=list(MODEL_NAMES),
+        help=(
+            f"comma-separated models (default {','.join(MODEL_NAMES)}); naive is always run, "
+            f"and {CAP_BASELINE} with any other cap model"
+        ),
     )
     backtest.add_argument(
         "--jobs",
@@ -276,14 +290,47 @@ def _scores_text(table: pd.DataFrame, p_values: dict[str, float]) -> list[str]:
     return lines
 
 
+def _cap_scores(results: pd.DataFrame, names: list[str]) -> tuple[dict[str, object], list[str]]:
+    """The scores of the cap models for the run record, and the lines that print them."""
+    events = cap_events(results, names)
+    table = probability_summary(events, names, baseline=CAP_BASELINE)
+    p_values = (
+        {name: brier_diebold_mariano(events, CAP_BASELINE, name) for name in names[1:]}
+        if events["local_date"].nunique() >= 2
+        else {}
+    )
+    record: dict[str, object] = {
+        "cap_scores": table.to_dict(orient="index"),
+        "p_beats_cap_base_rate": p_values,
+        "cap_reliability": {
+            name: reliability(events, name).to_dict(orient="records") for name in names
+        },
+    }
+    hits, hours = int(events["event"].sum()), len(events)
+    lines = [
+        f"hours at the cap: {hits:,} of {hours:,} ({hits / hours:.1%})",
+        f"{'model':<16}{'Brier':>9}{'log loss':>10}{'BSS':>8}  p (beats {CAP_BASELINE})",
+    ]
+    for model, row in table.iterrows():
+        p_value = f"{p_values[str(model)]:.3f}" if str(model) in p_values else "-"
+        lines.append(
+            f"{model!s:<16}{row['brier']:>9.4f}{row['log_loss']:>10.4f}{row['bss']:>8.3f}"
+            f"  {p_value}"
+        )
+    return record, lines
+
+
 def _backtest(args: argparse.Namespace, store: DataStore, services: Services) -> int:
     dataset = store.read_table("hourly") if store.has_table("hourly") else pd.DataFrame()
     if dataset.empty:
         raise ConfigError("there is no hourly table yet: fetch the prices, then run `uapf build`")
     window = backtest_window(PERIODS[args.period], args.since, args.until)
     days = window.days()
-    names = list(dict.fromkeys(["naive", *args.models]))
-    models = [FORECASTERS[name] for name in names]
+    names = list(dict.fromkeys(["naive", *(name for name in args.models if name in FORECASTERS)]))
+    cap_names = [name for name in args.models if name in CAP_FORECASTERS]
+    if cap_names:
+        cap_names = list(dict.fromkeys([CAP_BASELINE, *cap_names]))
+    models = [FORECASTERS[name] for name in names] + [CAP_FORECASTERS[name] for name in cap_names]
     results = run_backtest(dataset, models, days, jobs=args.jobs)
     table = summary(results, names, baseline="naive")
     p_values = (
@@ -298,13 +345,15 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         "period": window.name,
         "first_day": window.first,
         "last_day": window.last,
-        "models": names,
+        "models": [*names, *cap_names],
         "settings": {model.name: repr(model) for model in models},
         "jobs": args.jobs,
         "data_manifest_sha256": hashlib.sha256(store.manifest_path.read_bytes()).hexdigest(),
         "scores": table.to_dict(orient="index"),
         "p_beats_naive": p_values,
     }
+    cap_record, cap_lines = _cap_scores(results, cap_names) if cap_names else ({}, [])
+    record.update(cap_record)
     print(f"{window.name}: {window.first} to {window.last}, {len(days)} days")
     if TEST.overlaps(days):
         ledger = store.root / "backtests" / "test-ledger.jsonl"
@@ -314,6 +363,8 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         times = "once" if earlier == 1 else f"{earlier} times"
         print(f"this run uses the test period; earlier runs used it {times}")
     print("\n".join(_scores_text(table, p_values)))
+    if cap_lines:
+        print("\n" + "\n".join(cap_lines))
     folder = save_run(
         store.root / "backtests" / f"{now:%Y%m%dT%H%M%SZ}-{window.name}", results, record
     )

@@ -84,6 +84,21 @@ def synthetic_hourly(first: date, last: date, seed: int = 0) -> pd.DataFrame:
     return build_dataset(prices, weather[list(WEATHER_COLUMNS)], rates, load_caps())
 
 
+def with_cap_hits(
+    dataset: pd.DataFrame, evening: float = 0.85, elsewhere: float = 0.03, seed: int = 1
+) -> pd.DataFrame:
+    """A copy of a synthetic table where prices stay below the maximum cap except in hours that
+    clear at it, as Ukrainian evening peaks do: weekday evenings (18:00 to 21:59 Kyiv, Monday to
+    Friday) with chance `evening`, every other hour with chance `elsewhere`."""
+    rng = np.random.default_rng(seed)
+    cap = dataset["cap_max_uah"].to_numpy()
+    weekday = pd.to_datetime(dataset["local_date"]).dt.day_of_week.to_numpy() < 5
+    weekday_evening = dataset["local_hour"].between(18, 21).to_numpy() & weekday
+    hit = rng.random(len(dataset)) < np.where(weekday_evening, evening, elsewhere)
+    price = np.where(hit, cap, np.minimum(dataset["price_uah"].to_numpy(), cap - 100))
+    return dataset.assign(price=price, price_uah=price)
+
+
 PUBLISHED_FOR_ITS_OWN_DAY = ("price", "price_uah", "price_eur", "eur_uah", "price_eur_hu")
 
 

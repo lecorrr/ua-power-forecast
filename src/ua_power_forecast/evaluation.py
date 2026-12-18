@@ -1,4 +1,5 @@
-"""How far forecasts are from the prices, and whether one model beats another by more than chance.
+"""How far forecasts are from the prices, how good probabilities of an event are, and whether one
+model beats another by more than chance.
 
 Models are always compared on the same hours: those with a price and a forecast from every
 model in the comparison.
@@ -16,14 +17,22 @@ import pandas as pd
 from ua_power_forecast.errors import BacktestError
 
 SCORE_COLUMNS = ("hours", "mae", "rmse", "smape", "rmae")
+PROBABILITY_SCORE_COLUMNS = ("hours", "events", "brier", "log_loss", "bss")
+# A probability of 0 or 1 that turns out wrong has an infinite log loss; for that score alone
+# probabilities are kept this far from both ends.
+LOG_LOSS_FLOOR = 1e-6
 
 
-def common_hours(results: pd.DataFrame, models: Sequence[str]) -> pd.DataFrame:
-    """One row per hour with the price and a column per model, where every value is present."""
+def common_hours(
+    results: pd.DataFrame, models: Sequence[str], with_columns: Sequence[str] = ()
+) -> pd.DataFrame:
+    """One row per hour with the price, `with_columns` and a column per model, where the price
+    and every forecast are present."""
     missing = sorted(set(models) - set(results["model"]))
     if missing:
         raise BacktestError(f"no forecasts from {', '.join(missing)} in these results")
-    hours = results.drop_duplicates("hour_utc").set_index("hour_utc")[["local_date", "actual"]]
+    hours = results.drop_duplicates("hour_utc").set_index("hour_utc")
+    hours = hours[["local_date", "actual", *with_columns]]
     forecasts = results.pivot(index="hour_utc", columns="model", values="forecast")
     wide = hours.join(forecasts[list(models)])
     return wide.dropna(subset=["actual", *models])
@@ -69,7 +78,12 @@ def diebold_mariano(results: pd.DataFrame, model_a: str, model_b: str) -> float:
     days = wide["local_date"]
     loss_a = (wide[model_a] - actual).abs().groupby(days).mean()
     loss_b = (wide[model_b] - actual).abs().groupby(days).mean()
-    differences = (loss_a - loss_b).to_numpy()
+    return dm_p_value((loss_a - loss_b).to_numpy())
+
+
+def dm_p_value(differences: np.ndarray) -> float:
+    """One-sided p-value that the second model's loss is lower, from the daily differences of
+    the first model's loss minus the second's, with a normal approximation."""
     if differences.size < 2:
         raise BacktestError("a significance test needs at least two days")
     mean = float(differences.mean())
@@ -77,3 +91,68 @@ def diebold_mariano(results: pd.DataFrame, model_a: str, model_b: str) -> float:
     if variance == 0:
         return 0.5 if mean == 0 else float(mean < 0)
     return 1.0 - NormalDist().cdf(mean / math.sqrt(variance / differences.size))
+
+
+def _probabilities(events: pd.DataFrame, model: str) -> np.ndarray:
+    values = events[model].to_numpy(dtype=float)
+    if ((values < 0) | (values > 1)).any():
+        raise BacktestError(f"{model} gave probabilities outside 0 to 1")
+    return values
+
+
+def probability_summary(events: pd.DataFrame, models: Sequence[str], baseline: str) -> pd.DataFrame:
+    """Brier score, log loss and Brier skill score against the baseline's, for probabilities.
+
+    `events` has one row per hour: `event`, 1 if it happened and 0 if not, and a column of
+    probabilities per model, all present. The Brier score is the mean squared difference between
+    probability and outcome; its skill score is the share of the baseline's that a model removes.
+    """
+    if events.empty:
+        raise BacktestError("no hour has an outcome and a probability from every model")
+    outcome = events["event"].to_numpy(dtype=float)
+    baseline_brier = float(np.mean((_probabilities(events, baseline) - outcome) ** 2))
+    rows = {}
+    for model in models:
+        probability = _probabilities(events, model)
+        brier = float(np.mean((probability - outcome) ** 2))
+        kept = np.clip(probability, LOG_LOSS_FLOOR, 1 - LOG_LOSS_FLOOR)
+        log_loss = -float(np.mean(outcome * np.log(kept) + (1 - outcome) * np.log(1 - kept)))
+        rows[model] = {
+            "hours": len(events),
+            "events": int(outcome.sum()),
+            "brier": brier,
+            "log_loss": log_loss,
+            "bss": 1 - brier / baseline_brier if baseline_brier > 0 else math.nan,
+        }
+    return pd.DataFrame.from_dict(rows, orient="index")[list(PROBABILITY_SCORE_COLUMNS)]
+
+
+def brier_diebold_mariano(events: pd.DataFrame, model_a: str, model_b: str) -> float:
+    """One-sided p-value that `model_b`'s probabilities beat `model_a`'s: the test above with
+    each day counted by the two models' mean Brier scores that day."""
+    days = events["local_date"]
+    loss_a = (events[model_a] - events["event"]).pow(2).groupby(days).mean()
+    loss_b = (events[model_b] - events["event"]).pow(2).groupby(days).mean()
+    return dm_p_value((loss_a - loss_b).to_numpy())
+
+
+def reliability(events: pd.DataFrame, model: str, bins: int = 10) -> pd.DataFrame:
+    """How often the event happened in the hours given each range of probabilities.
+
+    Columns: `low` and `high`, the range; `hours`; `forecast`, the mean probability given; and
+    `observed`, the share of those hours with the event. Ranges without hours are left out.
+    """
+    probability = _probabilities(events, model)
+    frame = pd.DataFrame(
+        {
+            "bin": np.minimum((probability * bins).astype(int), bins - 1),
+            "forecast": probability,
+            "observed": events["event"].to_numpy(dtype=float),
+        }
+    )
+    table = frame.groupby("bin").agg(
+        hours=("forecast", "size"), forecast=("forecast", "mean"), observed=("observed", "mean")
+    )
+    table.insert(0, "high", (table.index + 1) / bins)
+    table.insert(0, "low", table.index / bins)
+    return table.reset_index(drop=True)

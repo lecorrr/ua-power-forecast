@@ -10,7 +10,7 @@ from typing import NoReturn
 import numpy as np
 import pandas as pd
 import pytest
-from helpers import synthetic_hourly
+from helpers import synthetic_hourly, with_cap_hits
 
 from ua_power_forecast import cli
 from ua_power_forecast.backtest import (
@@ -42,6 +42,7 @@ def test_every_hour_of_every_day_gets_a_forecast_from_every_model(spring: pd.Dat
     assert len(results) == len(hours) * len(BASELINES)
     naive = results[results["model"] == "naive"].set_index("hour_utc")
     pd.testing.assert_series_equal(naive["actual"], hours["price_uah"], check_names=False)
+    pd.testing.assert_series_equal(naive["cap_max_uah"], hours["cap_max_uah"])
 
 
 def test_splitting_the_days_across_processes_gives_the_same_forecasts(
@@ -209,7 +210,7 @@ def test_an_unknown_model_is_refused_with_the_known_ones(
     with pytest.raises(SystemExit):
         backtest(DataStore(tmp_path / "data"), "--models", "naive,arima")
     assert (
-        "models must come from naive,naive_d1,naive_d7,lear,gbm,gbm_level"
+        "models must come from naive,naive_d1,naive_d7,lear,gbm,gbm_level,cap_base_rate,cap_gbm"
         in capsys.readouterr().err
     )
 
@@ -233,6 +234,30 @@ def test_the_fitted_models_run_from_the_command_with_their_own_inputs(
     assert settings["gbm_level"].startswith("Gbm(name='gbm_level', target='level'")
     assert all(record["scores"][name]["rmae"] < 1 for name in ("lear", "gbm", "gbm_level"))
     assert record["jobs"] == 1
+
+
+def test_cap_models_are_scored_apart_against_their_own_baseline(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = DataStore(tmp_path / "data")
+    hourly = with_cap_hits(synthetic_hourly(date(2024, 2, 1), date(2025, 2, 10)))
+    store.write_table("hourly", hourly)
+    days = ("--since", "2025-02-03", "--until", "2025-02-07")
+
+    assert backtest(store, *days, "--models", "cap_gbm", "--jobs", "1") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith("hours at the cap: "))
+    assert [line.split()[0] for line in lines[start + 2 :]][:2] == ["cap_base_rate", "cap_gbm"]
+    record = json.loads(
+        (store.root / "backtests" / "20261218T090000Z-custom" / "run.json").read_text()
+    )
+    assert record["models"] == ["naive", "cap_base_rate", "cap_gbm"]
+    assert set(record["cap_scores"]) == {"cap_base_rate", "cap_gbm"}
+    assert set(record["p_beats_cap_base_rate"]) == {"cap_gbm"}
+    reliability = record["cap_reliability"]["cap_gbm"]
+    assert sum(row["hours"] for row in reliability) == record["cap_scores"]["cap_gbm"]["hours"]
+    assert record["cap_scores"]["cap_gbm"]["hours"] == 5 * 24
 
 
 @pytest.mark.parametrize("jobs", ["0", "-2", "many"])

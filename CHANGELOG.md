@@ -20,6 +20,12 @@
   `gbm_level` forecasts the price itself, for comparison.
 - `Gbm.explain`: each hour's forecast split into its starting price, the model's average
   output and one TreeSHAP value per input, adding up to the forecast exactly.
+- Hours at the maximum cap as probabilities: `cap_base_rate`, the smoothed share of the last
+  28 days at the cap, and `cap_gbm`, a LightGBM classifier on the price model's inputs and four
+  about the cap. Scored by the Brier score, log loss, the Brier skill score, a Diebold-Mariano
+  test on the Brier score and a reliability table; `uapf backtest` prints them in a table of
+  their own and runs the base rate with any cap model.
+- Saved backtest forecasts keep each hour's maximum cap.
 
 ## 0.1.0 - 2026-12-17
 

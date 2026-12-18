@@ -21,7 +21,8 @@
 | `baselines` | Naive forecasts: an earlier day's prices, clock hour by clock hour | `cutoff`, `features` |
 | `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features` |
 | `gbm` | Gradient-boosted trees (LightGBM) for all 24 hours at once, and SHAP explanations of their forecasts | `cutoff`, `features`, `errors` |
-| `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; the Diebold-Mariano test | `errors` |
+| `cap_hits` | Hours at the maximum cap: the event, a base rate and a LightGBM classifier | `cutoff`, `evaluation`, `features`, `gbm` |
+| `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; the Diebold-Mariano test | `errors` |
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
 
@@ -170,6 +171,33 @@ Where it differs from the paper, and why:
 - **Explanations:** `Gbm.explain` splits each hour's forecast into the price it starts from (the
   day before, for the change target), the model's average output and one SHAP value per input,
   computed by LightGBM's own TreeSHAP. They add up to the forecast exactly, and a test checks it.
+
+## Hours at the cap
+
+`cap_hits` gives each hour of the delivery day a probability of clearing at the maximum cap,
+which Ukrainian evening peaks often do.
+
+- **The event:** a price within 1 UAH/MWh of its hour's maximum cap, or above it. Prices are
+  published to the kopiyka, so one at the cap equals it.
+- **`cap_base_rate`:** for each clock hour, the share of the last 28 days on which it cleared at
+  the cap, counted as (hits + 0.5) / (days + 1), a Jeffreys prior: never 0 or 1, so a surprise
+  costs a finite log loss.
+- **`cap_gbm`:** a LightGBM classifier on the inputs of `gbm` and four about the cap: whether the
+  same hour was at the cap the day before and a week before, judged by the caps of those days;
+  the share of the day before's hours at the cap; and how far the price the day before was below
+  the hour's cap. Refitted daily on 364 days, with 200 rounds at 0.05 and at least 100 rows in a
+  leaf, more cautious than the price model: with the price model's settings its log loss on
+  made-up data was worse than the base rate's, because boosted trees push probabilities towards
+  0 and 1. When every hour of the window is on one side of the cap there is nothing to learn, and
+  each clock hour gets its smoothed share of the window instead.
+- **Scores:** the Brier score, the log loss (probabilities kept 1e-6 from 0 and 1 for this score
+  alone), the Brier skill score against the base rate, and the Diebold-Mariano test with each day
+  counted by its mean Brier score. Each run record keeps a reliability table in tenths of
+  probability, which shows whether the probabilities need calibrating (part 6); they are not
+  calibrated now. On made-up data with most weekday evenings at the cap, `cap_gbm` had a Brier
+  skill of 0.24 over four weeks and a lower log loss than the base rate.
+- The saved forecasts keep each hour's maximum cap, so the event can be worked out again from
+  them.
 
 ## Open questions
 

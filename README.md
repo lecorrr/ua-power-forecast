@@ -9,8 +9,8 @@ The project is built in seven parts:
 |---|---|---|
 | 1 | Data: prices, weather, euro rate, calendar, price caps; checks; packing | done in 0.1.0 |
 | 2 | Exploration notebooks | next |
-| 3 | Backtesting with a noon cutoff, naive baselines, significance tests | in progress |
-| 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | in progress |
+| 3 | Backtesting with a noon cutoff, naive baselines, significance tests | built, waiting for real prices |
+| 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | built, waiting for real prices |
 | 5 | PyTorch: a benchmark-style network and a sequence model | planned |
 | 6 | Price ranges with measured coverage, an ensemble | planned |
 | 7 | Forecast command, experiment records, client report | planned |
@@ -71,8 +71,13 @@ itself (`gbm_level`). LEAR and the trees are fitted again every day, and `Gbm.ex
 forecast into the contribution of each input (SHAP). The days are split across processes, one
 per CPU core unless `--jobs` says otherwise.
 
+Hours that clear at the maximum price cap are forecast apart, as probabilities: `cap_base_rate`
+is the share of the last 28 days on which the hour did, and `cap_gbm` a LightGBM classifier. They
+get their own table, with the Brier score, log loss, the Brier skill score against the base rate
+and a Diebold-Mariano test on the Brier score; the run record also keeps a reliability table.
+
 The command prints MAE, RMSE, sMAPE, rMAE and a Diebold-Mariano p-value against `naive` for each
-model. See [ARCHITECTURE.md](ARCHITECTURE.md) for what a forecast may know and why.
+price model. See [ARCHITECTURE.md](ARCHITECTURE.md) for what a forecast may know and why.
 
 ## The data folder
 

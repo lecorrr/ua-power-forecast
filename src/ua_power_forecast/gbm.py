@@ -42,6 +42,29 @@ TARGETS = ("change", "level")
 MIN_DAYS = 56
 
 
+def lightgbm_parameters(
+    objective: str, learning_rate: float, leaves: int, min_rows_in_leaf: int, seed: int
+) -> dict[str, object]:
+    """LightGBM settings shared by the trees of this project."""
+    return {
+        "objective": objective,
+        "learning_rate": learning_rate,
+        "num_leaves": leaves,
+        "min_data_in_leaf": min_rows_in_leaf,
+        "feature_fraction": 0.8,
+        "bagging_fraction": 0.8,
+        "bagging_freq": 1,
+        "lambda_l2": 1.0,
+        "seed": seed,
+        # The same model every run and in every process; the backtest's processes, not threads,
+        # use the cores.
+        "deterministic": True,
+        "force_col_wise": True,
+        "num_threads": 1,
+        "verbosity": -1,
+    }
+
+
 def _by_hour(matrix: pd.DataFrame) -> np.ndarray:
     """A day-by-hour matrix as one value per row of the long table: day by day, hours 0 to 23."""
     return matrix.to_numpy(dtype=float).ravel()
@@ -165,24 +188,12 @@ class Gbm:
             label=label.loc[usable].to_numpy(dtype=float),
             feature_name=list(inputs.columns),
         )
-        booster = lgb.train(self._parameters(), dataset, num_boost_round=self.rounds)
+        parameters = lightgbm_parameters(
+            "l1",  # the median: prices jump, and MAE is the main score
+            self.learning_rate,
+            self.leaves,
+            self.min_rows_in_leaf,
+            self.seed,
+        )
+        booster = lgb.train(parameters, dataset, num_boost_round=self.rounds)
         return booster, rows.loc[dates == day]
-
-    def _parameters(self) -> dict[str, object]:
-        return {
-            "objective": "l1",  # the median: prices jump, and MAE is the main score
-            "learning_rate": self.learning_rate,
-            "num_leaves": self.leaves,
-            "min_data_in_leaf": self.min_rows_in_leaf,
-            "feature_fraction": 0.8,
-            "bagging_fraction": 0.8,
-            "bagging_freq": 1,
-            "lambda_l2": 1.0,
-            "seed": self.seed,
-            # The same forecast every run and in every process; the backtest's processes, not
-            # threads, use the cores.
-            "deterministic": True,
-            "force_col_wise": True,
-            "num_threads": 1,
-            "verbosity": -1,
-        }
