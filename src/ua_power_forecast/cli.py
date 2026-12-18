@@ -38,6 +38,7 @@ from ua_power_forecast.contracts import (
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ConfigError, UapfError
 from ua_power_forecast.evaluation import diebold_mariano, summary
+from ua_power_forecast.gbm import Gbm
 from ua_power_forecast.lear import Lear
 from ua_power_forecast.periods import Period
 from ua_power_forecast.sources import entsoe, nbu, open_meteo
@@ -47,7 +48,12 @@ from ua_power_forecast.store import DataStore
 log = logging.getLogger("ua_power_forecast")
 TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
 TABLES = ("prices", "weather", "weather_rejected", "rates", "hourly")
-FORECASTERS: dict[str, Forecaster] = {**BASELINES, "lear": Lear()}
+FORECASTERS: dict[str, Forecaster] = {
+    **BASELINES,
+    "lear": Lear(),
+    "gbm": Gbm(),
+    "gbm_level": Gbm(name="gbm_level", target="level"),
+}
 
 
 @dataclass

@@ -10,7 +10,18 @@ from __future__ import annotations
 
 import pandas as pd
 
+from ua_power_forecast.errors import DatasetError
+
 CLOCK_HOURS = range(24)
+
+
+def require_column(frame: pd.DataFrame, name: str, model: str) -> str:
+    """`name`, if `frame` has that column; otherwise an error saying which model needs it."""
+    if name not in frame.columns:
+        raise DatasetError(
+            f"{model} needs the column {name!r}, which the hourly table does not have"
+        )
+    return name
 
 
 def daily_matrix(hourly: pd.DataFrame, column: str) -> pd.DataFrame:

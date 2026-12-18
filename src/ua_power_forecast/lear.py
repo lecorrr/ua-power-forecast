@@ -34,8 +34,7 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LassoLarsIC
 
 from ua_power_forecast.cutoff import Information
-from ua_power_forecast.errors import DatasetError
-from ua_power_forecast.features import CLOCK_HOURS, daily_matrix
+from ua_power_forecast.features import CLOCK_HOURS, daily_matrix, require_column
 
 PRICE_LAGS = (1, 2, 3, 7)
 # Tuesday to Sunday; with the intercept, a seventh dummy would only repeat it. Holidays are a
@@ -72,12 +71,6 @@ class InvariantScaler:
         return np.asarray(np.sinh(values) * self.scale + self.median, dtype=float)
 
 
-def _column(frame: pd.DataFrame, name: str) -> str:
-    if name not in frame.columns:
-        raise DatasetError(f"LEAR needs the column {name!r}, which the hourly table does not have")
-    return name
-
-
 def lear_inputs(
     information: Information, weather: Sequence[str], neighbours: Sequence[str]
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -93,10 +86,10 @@ def lear_inputs(
     prices = daily_matrix(history, "price_uah").reindex(days)
     blocks = {f"price_d{lag}": prices.shift(lag) for lag in PRICE_LAGS}
     for variable in weather:
-        column = _column(known, f"{variable}__forecast_d2")
+        column = require_column(known, f"{variable}__forecast_d2", "LEAR")
         blocks[f"{variable}_d0"] = daily_matrix(known, column).reindex(days)
     for zone in neighbours:
-        column = _column(history, f"price_eur_{zone}")
+        column = require_column(history, f"price_eur_{zone}", "LEAR")
         blocks[f"{zone}_d1"] = daily_matrix(history, column).reindex(days).shift(1)
     blocks["cap_max_d0"] = daily_matrix(known, "cap_max_uah").reindex(days)
     hourly = pd.concat(blocks, axis=1)

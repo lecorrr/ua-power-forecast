@@ -15,6 +15,11 @@
   the differences from the paper are listed in ARCHITECTURE.md.
 - `features.daily_matrix`, one clock-change rule for the baselines and LEAR.
 - `uapf backtest --jobs` splits the days across processes, one per core by default.
+- Gradient-boosted trees (LightGBM), one model for all 24 hours, refitted daily on 364 days:
+  `gbm` forecasts the change from the price the day before, so it can follow a raised cap;
+  `gbm_level` forecasts the price itself, for comparison.
+- `Gbm.explain`: each hour's forecast split into its starting price, the model's average
+  output and one TreeSHAP value per input, adding up to the forecast exactly.
 
 ## 0.1.0 - 2026-12-17
 

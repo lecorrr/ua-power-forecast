@@ -17,9 +17,10 @@
 | `checks` | Findings about files and tables | `contracts`, `store` |
 | `dataset` | The hourly table that notebooks and models start from | `caps`, `days`, `contracts` |
 | `cutoff` | What a forecast for a delivery day may know when its auction closes | `contracts`, `dataset`, `errors` |
-| `features` | Day-by-hour matrices, with the one rule for the clock changes | nothing |
+| `features` | Day-by-hour matrices, with the one rule for the clock changes; naming a missing input | `errors` |
 | `baselines` | Naive forecasts: an earlier day's prices, clock hour by clock hour | `cutoff`, `features` |
-| `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features`, `errors` |
+| `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features` |
+| `gbm` | Gradient-boosted trees (LightGBM) for all 24 hours at once, and SHAP explanations of their forecasts | `cutoff`, `features`, `errors` |
 | `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; the Diebold-Mariano test | `errors` |
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
@@ -139,6 +140,36 @@ Where it differs from the paper, and why:
   warnings started past 120. Those two messages are silenced; every other warning still shows.
 - An input missing on the forecast day takes its median over the window; a day that no window
   can be fitted for gets no forecast, and the scores then leave its hours out for every model.
+
+## Gradient boosting
+
+`gbm.Gbm` fits one LightGBM model to all 24 hours: each row is one clock hour of one day.
+
+- **Inputs, 15 per row:** the hour, the weekday and whether the day is a public holiday;
+  Ukrainian prices at the same hour 1, 2, 3 and 7 days before; the mean, lowest and highest
+  price of the day before; two-day-ahead forecasts of temperature, radiation and wind at 100 m
+  for the hour; the Hungarian price at the same hour the day before; and the hour's maximum price
+  cap. Trees need no scaling, and LightGBM takes a missing input as it is.
+- **Target:** the change from the price at the same hour the day before (`gbm`), or the price
+  itself (`gbm_level`). Trees cannot forecast beyond the values they were trained on, and the
+  regulator raises the caps that Ukrainian prices sit at: the evening cap went from 9,000 to
+  15,000 UAH/MWh on 1 August 2025. After such a raise a model of the price keeps forecasting near
+  the old cap until days at the new level fill its window, while a model of the change follows
+  from the second day. On made-up prices that jump 2.2 times, the change target's error was a
+  third of the level target's, and a test keeps it under half; on ordinary days the two scored
+  alike. The real validation year, which holds the August raise, will show what it is worth.
+- **Fitting:** every day, on the last 364 days, with the L1 loss (the median: prices jump, and
+  MAE is the main score); 400 rounds at a learning rate of 0.05, 31 leaves, at least 50 rows in
+  a leaf, 80% of the rows and of the inputs for each tree. These are common starting values, not
+  tuned ones: tuning waits for the validation year with real prices. With fewer than 56 days to
+  learn from (eight weeks, the shortest LEAR window in the paper) a day gets no forecast, and the
+  change target gives none for hours whose price the day before is missing.
+- **The same forecast every time:** one thread, a fixed seed and LightGBM's deterministic mode;
+  the backtest's processes, not threads, use the cores. A test checks that two processes fit the
+  same model.
+- **Explanations:** `Gbm.explain` splits each hour's forecast into the price it starts from (the
+  day before, for the change target), the model's average output and one SHAP value per input,
+  computed by LightGBM's own TreeSHAP. They add up to the forecast exactly, and a test checks it.
 
 ## Open questions
 

@@ -3,7 +3,7 @@
 Forecasting tomorrow's 24 hourly prices on Ukraine's day-ahead electricity market (РДН), using
 only what is known when the auction closes at 12:00 Kyiv time the day before.
 
-The project is built in seven parts. This release holds the first: the data.
+The project is built in seven parts:
 
 | Part | What | Status |
 |---|---|---|
@@ -30,7 +30,8 @@ apply to it, and Open-Meteo's data is licensed under CC BY 4.0 (weather data by 
 
 ## Quick start
 
-Python 3.13 and [uv](https://docs.astral.sh/uv/):
+Python 3.13 and [uv](https://docs.astral.sh/uv/). LightGBM needs the system's OpenMP library:
+libgomp on Linux, which comes with GCC, or `brew install libomp` on macOS.
 
 ```bash
 uv sync --locked
@@ -40,7 +41,7 @@ uv run uapf fetch prices      # asks for the ENTSO-E token without showing it
 uv run uapf build
 uv run uapf check
 uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the processed tables
-uv run uapf backtest          # naive baselines and LEAR over the validation year, scored and saved
+uv run uapf backtest          # every model over the validation year, scored and saved
 ```
 
 To get an ENTSO-E token: register on the Transparency Platform, email transparency@entsoe.eu with
@@ -64,8 +65,11 @@ uv run uapf backtest --since 2025-03-01 --until 2025-03-31 --models naive,naive_
 uv run uapf backtest --period test                    # recorded in the test ledger
 ```
 
-The models are the naive forecasts and LEAR, the LASSO benchmark of the field, refitted every
-day. The days are split across processes, one per CPU core unless `--jobs` says otherwise.
+The models are the naive forecasts; LEAR, the LASSO benchmark of the field; and gradient-boosted
+trees (LightGBM), which forecast the change from the price the day before (`gbm`) or the price
+itself (`gbm_level`). LEAR and the trees are fitted again every day, and `Gbm.explain` splits a
+forecast into the contribution of each input (SHAP). The days are split across processes, one
+per CPU core unless `--jobs` says otherwise.
 
 The command prints MAE, RMSE, sMAPE, rMAE and a Diebold-Mariano p-value against `naive` for each
 model. See [ARCHITECTURE.md](ARCHITECTURE.md) for what a forecast may know and why.

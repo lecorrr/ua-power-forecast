@@ -207,24 +207,31 @@ def test_an_unknown_model_is_refused_with_the_known_ones(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit):
-        backtest(DataStore(tmp_path / "data"), "--models", "naive,gbm")
-    assert "models must come from naive,naive_d1,naive_d7,lear" in capsys.readouterr().err
+        backtest(DataStore(tmp_path / "data"), "--models", "naive,arima")
+    assert (
+        "models must come from naive,naive_d1,naive_d7,lear,gbm,gbm_level"
+        in capsys.readouterr().err
+    )
 
 
-def test_lear_runs_from_the_command_with_its_own_inputs(
+def test_the_fitted_models_run_from_the_command_with_their_own_inputs(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     store = store_with_hourly(tmp_path, date(2024, 2, 1), date(2025, 2, 10))
     days = ("--since", "2025-02-03", "--until", "2025-02-04")
 
-    assert backtest(store, *days, "--models", "lear", "--jobs", "1") == 0
+    assert backtest(store, *days, "--models", "lear,gbm,gbm_level", "--jobs", "1") == 0
 
     lines = capsys.readouterr().out.splitlines()
-    assert [line.split()[0] for line in lines[2:4]] == ["naive", "lear"]
+    assert [line.split()[0] for line in lines[2:6]] == ["naive", "lear", "gbm", "gbm_level"]
     record = json.loads(
         (store.root / "backtests" / "20261218T090000Z-custom" / "run.json").read_text()
     )
-    assert record["settings"]["lear"].startswith("Lear(name='lear', windows=(364, 728)")
+    settings = record["settings"]
+    assert settings["lear"].startswith("Lear(name='lear', windows=(364, 728)")
+    assert settings["gbm"].startswith("Gbm(name='gbm', target='change', window=364")
+    assert settings["gbm_level"].startswith("Gbm(name='gbm_level', target='level'")
+    assert all(record["scores"][name]["rmae"] < 1 for name in ("lear", "gbm", "gbm_level"))
     assert record["jobs"] == 1
 
 
