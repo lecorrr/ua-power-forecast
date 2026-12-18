@@ -42,6 +42,11 @@
   kept within the hour's caps and set to the maximum cap where the classifier gives at least
   even odds. Saved forecasts keep each hour's minimum cap too.
 - The README has the validation year's results and ARCHITECTURE.md what they showed.
+- `notebooks/01-validation-year.ipynb`: prices and caps, the models by month and hour, why
+  LEAR loses at the cap, the L2 experiment, the August raise, the reliability of the cap
+  probabilities and a SHAP summary, run on the real validation year and saved with its outputs.
+  `make notebooks` runs it again; its tools are in the optional `notebooks` group.
+- `analysis`: breakdowns of saved runs and SHAP summaries; `Gbm(loss="l2")` for the mean.
 
 ## 0.1.0 - 2026-12-17
 

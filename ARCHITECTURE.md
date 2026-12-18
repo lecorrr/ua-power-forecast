@@ -22,6 +22,7 @@
 | `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features` |
 | `gbm` | Gradient-boosted trees (LightGBM) for all 24 hours at once, and SHAP explanations of their forecasts | `cutoff`, `features`, `errors` |
 | `cap_hits` | Hours at the maximum cap: the event, a base rate, a LightGBM classifier, and cap-aware price forecasts | `cutoff`, `errors`, `evaluation`, `features`, `gbm` |
+| `analysis` | Breakdowns of saved runs by month, hour and the cap, and SHAP summaries, for the notebooks | `cap_hits`, `cutoff`, `errors`, `evaluation`, `gbm` |
 | `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; the Diebold-Mariano test | `errors` |
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
@@ -169,13 +170,14 @@ Where it differs from the paper, and why:
   the old cap until days at the new level fill its window, while a model of the change follows
   from the second day. On made-up prices that jump 2.2 times, the change target's error was a
   third of the level target's, and a test keeps it under half; on ordinary days the two scored
-  alike. The real validation year, which holds the August raise, will show what it is worth.
+  alike. On the real validation year, in August 2025, `gbm` scored 0.788 and `gbm_level` 0.880.
 - **Fitting:** every day, on the last 364 days, with the L1 loss (the median: prices jump, and
-  MAE is the main score); 400 rounds at a learning rate of 0.05, 31 leaves, at least 50 rows in
-  a leaf, 80% of the rows and of the inputs for each tree. These are common starting values, not
-  tuned ones: tuning waits for the validation year with real prices. With fewer than 56 days to
-  learn from (eight weeks, the shortest LEAR window in the paper) a day gets no forecast, and the
-  change target gives none for hours whose price the day before is missing.
+  MAE is the main score; `loss="l2"` aims at the mean instead, for comparison); 400 rounds at a
+  learning rate of 0.05, 31 leaves, at least 50 rows in a leaf, 80% of the rows and of the
+  inputs for each tree. These are common starting values, not yet tuned on the validation
+  year. With fewer than 56 days to learn from (eight weeks, the shortest LEAR window in the
+  paper) a day gets no forecast, and the change target gives none for hours whose price the day
+  before is missing.
 - **The same forecast every time:** one thread, a fixed seed and LightGBM's deterministic mode;
   the backtest's processes, not threads, use the cores. A test checks that two processes fit the
   same model.
@@ -253,8 +255,13 @@ The first run on real prices, December 2024 to November 2025 (the table is in th
 - **Reproducible:** the run gives the same numbers to the last digit on two machines from the
   same data pack.
 
-The breakdowns by hour, by month and by hours at the cap, and the L2 experiment, were one-off
-analyses of the saved forecasts; the exploration notebooks (part 2) will hold them.
+- **What moves `gbm`:** over every seventh day of the year, yesterday's price moved its forecasts
+  about twice as far as any other input, then solar radiation, the weekday and last week's
+  price; the caps and holidays moved them least (mean absolute SHAP values).
+
+`notebooks/01-validation-year.ipynb` holds all of this: the breakdowns by month, hour and the
+cap, the L2 experiment, the August raise, the reliability of the cap probabilities and the SHAP
+summary, computed with `analysis` from the saved run.
 
 ## Open questions
 

@@ -33,6 +33,10 @@ dev = [
     "ruff>=0.17",
     "types-requests>=2.33",
 ]
+notebooks = [
+    "jupyterlab>=4.4",
+    "matplotlib>=3.10",
+]
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]
@@ -52,6 +56,7 @@ max-complexity = 10
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106", "PLR0913"]
 "src/ua_power_forecast/cli.py" = ["T20"]
+"notebooks/**" = ["T20"]
 
 [tool.mypy]
 strict = true

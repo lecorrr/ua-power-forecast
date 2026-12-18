@@ -231,7 +231,7 @@ def test_the_fitted_models_run_from_the_command_with_their_own_inputs(
     )
     settings = record["settings"]
     assert settings["lear"].startswith("Lear(name='lear', windows=(364, 728)")
-    assert settings["gbm"].startswith("Gbm(name='gbm', target='change', window=364")
+    assert settings["gbm"].startswith("Gbm(name='gbm', target='change', loss='l1', window=364")
     assert settings["gbm_level"].startswith("Gbm(name='gbm_level', target='level'")
     assert all(record["scores"][name]["rmae"] < 1 for name in ("lear", "gbm", "gbm_level"))
     assert record["jobs"] == 1

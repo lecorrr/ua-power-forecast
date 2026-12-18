@@ -1,4 +1,4 @@
-.PHONY: check fmt lint types test data
+.PHONY: check fmt lint types test data notebooks
 
 check: lint types test
 
@@ -21,3 +21,10 @@ data:
 	uv run uapf fetch prices
 	uv run uapf build
 	uv run uapf check
+
+# Runs every notebook again on your data and saves it with its outputs. Needs the data folder
+# and a saved validation run (`uv run uapf backtest`).
+notebooks:
+	uv run --group notebooks jupyter nbconvert --to notebook --execute --inplace \
+		--ExecutePreprocessor.timeout=1800 --ExecutePreprocessor.record_timing=False \
+		notebooks/*.ipynb

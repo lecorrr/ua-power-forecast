@@ -38,6 +38,8 @@ from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix, requ
 MODEL = "the gradient-boosting model"
 PRICE_LAGS = (1, 2, 3, 7)
 TARGETS = ("change", "level")
+# l1 aims at the median, the forecast with the lowest absolute error; l2 at the mean.
+LOSSES = ("l1", "l2")
 
 
 def lightgbm_parameters(
@@ -111,6 +113,7 @@ def gbm_rows(
 class Gbm:
     name: str = "gbm"
     target: Literal["change", "level"] = "change"
+    loss: Literal["l1", "l2"] = "l1"
     window: int = 364
     weather: tuple[str, ...] = ("temperature_2m", "shortwave_radiation", "wind_speed_100m")
     neighbours: tuple[str, ...] = ("hu",)
@@ -123,6 +126,8 @@ class Gbm:
     def __post_init__(self) -> None:
         if self.target not in TARGETS:
             raise ValueError(f"target must be one of {', '.join(TARGETS)}; got {self.target!r}")
+        if self.loss not in LOSSES:
+            raise ValueError(f"loss must be one of {', '.join(LOSSES)}; got {self.loss!r}")
         if self.window < MIN_DAYS:
             raise ValueError(f"window must be at least {MIN_DAYS} days; got {self.window}")
 
@@ -187,7 +192,7 @@ class Gbm:
             feature_name=list(inputs.columns),
         )
         parameters = lightgbm_parameters(
-            "l1",  # the median: prices jump, and MAE is the main score
+            self.loss,
             self.learning_rate,
             self.leaves,
             self.min_rows_in_leaf,

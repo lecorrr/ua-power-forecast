@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -144,9 +145,22 @@ def test_an_input_the_table_lacks_is_named(spring: pd.DataFrame) -> None:
         model.forecast(information_at(spring, date(2026, 3, 20)))
 
 
+def test_the_l2_loss_gives_other_forecasts(long_history: pd.DataFrame) -> None:
+    information = information_at(long_history, date(2025, 1, 8))
+
+    median = SMALL.forecast(information)
+    mean = replace(SMALL, loss="l2").forecast(information)
+
+    assert np.isfinite(mean).all()
+    assert not np.allclose(median, mean)
+
+
 def test_settings_that_cannot_work_are_refused() -> None:
     target: Any = "price"
     with pytest.raises(ValueError, match="target must be one of change, level; got 'price'"):
         Gbm(target=target)
+    loss: Any = "huber"
+    with pytest.raises(ValueError, match="loss must be one of l1, l2; got 'huber'"):
+        Gbm(loss=loss)
     with pytest.raises(ValueError, match=f"window must be at least {MIN_DAYS} days; got 30"):
         Gbm(window=30)

@@ -8,7 +8,7 @@ The project is built in seven parts:
 | Part | What | Status |
 |---|---|---|
 | 1 | Data: prices, weather, euro rate, calendar, price caps; checks; packing | done in 0.1.0 |
-| 2 | Exploration notebooks | next |
+| 2 | Exploration notebooks | the validation year, `notebooks/01-validation-year.ipynb` |
 | 3 | Backtesting with a noon cutoff, naive baselines, significance tests | built, waiting for real prices |
 | 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | built, waiting for real prices |
 | 5 | PyTorch: a benchmark-style network and a sequence model | planned |
@@ -114,7 +114,22 @@ of 0.209 over the base rate (p < 0.001).
   August 2025, when the evening cap went from 9,000 to 15,000, `gbm` scored 0.788 and `gbm_level`
   0.880.
 
-[ARCHITECTURE.md](ARCHITECTURE.md#what-the-validation-year-showed) has the details.
+[The validation-year notebook](notebooks/01-validation-year.ipynb) has the charts and the
+analyses behind these, and [ARCHITECTURE.md](ARCHITECTURE.md#what-the-validation-year-showed)
+the details.
+
+## Notebooks
+
+`notebooks/` holds the exploration, saved with its outputs so it reads on GitHub. To run it
+on your own data, after `uv run uapf backtest`:
+
+```bash
+uv run --group notebooks jupyter lab notebooks/   # open and explore
+make notebooks                                    # or run every notebook again in place
+```
+
+The `notebooks` dependency group (JupyterLab, matplotlib) is only installed by those commands.
+The charts and tables are figures computed from the data, not the data itself.
 
 ## The data folder
 
