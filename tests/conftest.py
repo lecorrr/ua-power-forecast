@@ -31,3 +31,10 @@ def spring() -> pd.DataFrame:
 def autumn() -> pd.DataFrame:
     """October 2026; the clocks went back at 04:00 on 25 October, repeating 03:00."""
     return synthetic_hourly(date(2026, 10, 1), date(2026, 10, 31))
+
+
+@pytest.fixture(scope="session")
+def long_history() -> pd.DataFrame:
+    """March 2024 to 10 April 2025: room for a 200-day fitting window, with the clocks going back
+    on 27 October 2024 and forward on 30 March 2025."""
+    return synthetic_hourly(date(2024, 3, 1), date(2025, 4, 10))

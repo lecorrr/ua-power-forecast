@@ -14,6 +14,8 @@ dependencies = [
     "pandas>=3.1,<4",
     "pyarrow>=26",
     "requests>=2.34,<3",
+    "scikit-learn>=1.6",
+    "threadpoolctl>=3.5",
 ]
 
 [project.scripts]
@@ -55,8 +57,9 @@ strict = true
 files = ["src", "tests"]
 
 [[tool.mypy.overrides]]
-# entsoe-py ships py.typed but its parsers module is untyped.
-module = ["entsoe", "entsoe.*", "holidays", "holidays.*"]
+# entsoe-py ships py.typed but its parsers module is untyped; scikit-learn and threadpoolctl
+# ship no type information.
+module = ["entsoe", "entsoe.*", "holidays", "holidays.*", "sklearn.*", "threadpoolctl"]
 ignore_missing_imports = true
 follow_untyped_imports = true
 

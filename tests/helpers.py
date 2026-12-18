@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -51,20 +51,30 @@ def synthetic_hourly(first: date, last: date, seed: int = 0) -> pd.DataFrame:
             "expected_points": 1,
         }
     )
-    hungary = ukraine.assign(zone="HU", price=(price / 45).round(2), currency="EUR")
-    temperature = 5 + 8 * np.sin((np.asarray(local.hour) - 9) / 24 * 2 * np.pi)
+    # Related to the Ukrainian price but not a copy of it, as a neighbour market is.
+    hungary_price = (price / 45 + rng.normal(0, 8, len(hours))).round(2)
+    hungary = ukraine.assign(zone="HU", price=hungary_price, currency="EUR")
+    hour = np.asarray(local.hour)
+    daylight = np.clip(np.sin((hour - 5) / 15 * np.pi), 0, None)
+    variables = {
+        "temperature_2m": (5 + 8 * np.sin((hour - 9) / 24 * 2 * np.pi), 1.0),
+        "cloud_cover": (rng.uniform(0, 100, len(hours)), 10.0),
+        "shortwave_radiation": (700 * daylight, 40.0),
+        "wind_speed_100m": (rng.gamma(3, 2.5, len(hours)), 1.0),
+    }
     weather = pd.concat(
         [
             pd.DataFrame(
                 {
                     "location": "kyiv",
                     "time_utc": hours,
-                    "variable": "temperature_2m",
+                    "variable": variable,
                     "kind": kind,
-                    "value": (temperature + rng.normal(0, noise, len(hours))).round(1),
+                    "value": (truth + rng.normal(0, error * lead, len(hours))).round(1),
                 }
             )
-            for kind, noise in (("actual", 0.0), ("forecast_d1", 1.0), ("forecast_d2", 2.0))
+            for variable, (truth, error) in variables.items()
+            for kind, lead in (("actual", 0), ("forecast_d1", 1), ("forecast_d2", 2))
         ],
         ignore_index=True,
     )
@@ -72,3 +82,26 @@ def synthetic_hourly(first: date, last: date, seed: int = 0) -> pd.DataFrame:
     rates = pd.DataFrame({"date": days, "eur_uah": np.linspace(45.0, 46.0, len(days))})
     prices = pd.concat([ukraine, hungary], ignore_index=True)[list(PRICE_COLUMNS)]
     return build_dataset(prices, weather[list(WEATHER_COLUMNS)], rates, load_caps())
+
+
+PUBLISHED_FOR_ITS_OWN_DAY = ("price", "price_uah", "price_eur", "eur_uah", "price_eur_hu")
+
+
+def poisoned_after_close(dataset: pd.DataFrame, day: date) -> pd.DataFrame:
+    """A copy of `dataset` where every value that became public after the auction for `day`
+    closed is nonsense. The rules are written out here independently of cutoff.py."""
+    close = pd.Timestamp(datetime.combine(day - timedelta(days=1), time(12), tzinfo=KYIV))
+    poisoned = dataset.copy()
+    own_day_or_later = poisoned["local_date"] >= day
+    for column in PUBLISHED_FOR_ITS_OWN_DAY:
+        poisoned.loc[own_day_or_later, column] = 1e9
+    poisoned.loc[own_day_or_later, "currency"] = "XXX"
+    recent = poisoned["hour_utc"] > close - pd.Timedelta(days=7)
+    for column in [name for name in poisoned.columns if name.endswith("__actual")]:
+        poisoned.loc[recent, column] = 1e9
+    for lead in (1, 2):
+        made = poisoned["hour_utc"] - pd.Timedelta(days=lead)
+        out_after_close = made + pd.Timedelta(hours=6) > close
+        for column in [name for name in poisoned.columns if name.endswith(f"__forecast_d{lead}")]:
+            poisoned.loc[out_after_close, column] = 1e9
+    return poisoned

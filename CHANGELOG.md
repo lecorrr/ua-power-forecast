@@ -10,6 +10,11 @@
   Diebold-Mariano test.
 - `uapf backtest` over the validation or test year or chosen days; each run is saved with the
   SHA-256 of the data manifest, and every run that touches the test year goes into a ledger.
+- LEAR, the LASSO benchmark of Lago et al. (2021): 24 hourly regressions on prices, weather
+  forecasts, Hungarian prices, caps and the calendar, refitted daily on one- and two-year windows;
+  the differences from the paper are listed in ARCHITECTURE.md.
+- `features.daily_matrix`, one clock-change rule for the baselines and LEAR.
+- `uapf backtest --jobs` splits the days across processes, one per core by default.
 
 ## 0.1.0 - 2026-12-17
 

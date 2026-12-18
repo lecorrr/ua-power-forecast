@@ -44,6 +44,18 @@ def test_every_hour_of_every_day_gets_a_forecast_from_every_model(spring: pd.Dat
     pd.testing.assert_series_equal(naive["actual"], hours["price_uah"], check_names=False)
 
 
+def test_splitting_the_days_across_processes_gives_the_same_forecasts(
+    spring: pd.DataFrame,
+) -> None:
+    days = Period("custom", date(2026, 3, 25), date(2026, 3, 31)).days()
+    models = list(BASELINES.values())
+
+    alone = run_backtest(spring, models, days)
+    split = run_backtest(spring, models, days, jobs=3)
+
+    pd.testing.assert_frame_equal(alone, split)
+
+
 def test_days_missing_from_the_table_are_refused_before_any_forecast(spring: pd.DataFrame) -> None:
     days = [date(2026, 4, 10), date(2026, 4, 11), date(2026, 4, 12)]
 
@@ -152,7 +164,8 @@ def test_backtest_prints_the_scores_and_saves_the_run(
 ) -> None:
     store = store_with_hourly(tmp_path, date(2024, 11, 1), date(2024, 12, 20))
 
-    assert backtest(store, "--since", "2024-12-02", "--until", "2024-12-15") == 0
+    days = ("--since", "2024-12-02", "--until", "2024-12-15")
+    assert backtest(store, *days, "--models", "naive_d1,naive_d7", "--jobs", "1") == 0
 
     lines = capsys.readouterr().out.splitlines()
     assert "custom: 2024-12-02 to 2024-12-15, 14 days" in lines
@@ -194,5 +207,31 @@ def test_an_unknown_model_is_refused_with_the_known_ones(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     with pytest.raises(SystemExit):
-        backtest(DataStore(tmp_path / "data"), "--models", "naive,lear")
-    assert "models must come from naive,naive_d1,naive_d7" in capsys.readouterr().err
+        backtest(DataStore(tmp_path / "data"), "--models", "naive,gbm")
+    assert "models must come from naive,naive_d1,naive_d7,lear" in capsys.readouterr().err
+
+
+def test_lear_runs_from_the_command_with_its_own_inputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = store_with_hourly(tmp_path, date(2024, 2, 1), date(2025, 2, 10))
+    days = ("--since", "2025-02-03", "--until", "2025-02-04")
+
+    assert backtest(store, *days, "--models", "lear", "--jobs", "1") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in lines[2:4]] == ["naive", "lear"]
+    record = json.loads(
+        (store.root / "backtests" / "20261218T090000Z-custom" / "run.json").read_text()
+    )
+    assert record["settings"]["lear"].startswith("Lear(name='lear', windows=(364, 728)")
+    assert record["jobs"] == 1
+
+
+@pytest.mark.parametrize("jobs", ["0", "-2", "many"])
+def test_jobs_must_be_a_positive_whole_number(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], jobs: str
+) -> None:
+    with pytest.raises(SystemExit):
+        backtest(DataStore(tmp_path / "data"), "--jobs", jobs)
+    assert "jobs must be a whole number of 1 or more" in capsys.readouterr().err

@@ -4,11 +4,10 @@ from datetime import date, timedelta
 
 import pandas as pd
 import pytest
+from helpers import PUBLISHED_FOR_ITS_OWN_DAY, poisoned_after_close
 
-from ua_power_forecast.cutoff import PUBLICATION_DELAY, auction_close, information_at
+from ua_power_forecast.cutoff import auction_close, information_at
 from ua_power_forecast.errors import DatasetError
-
-PUBLISHED_FOR_ITS_OWN_DAY = ("price", "price_uah", "price_eur", "eur_uah", "price_eur_hu")
 
 
 @pytest.mark.parametrize(
@@ -64,19 +63,8 @@ def test_nothing_published_after_the_close_reaches_a_forecast(
 ) -> None:
     """Values that only became public after the close are replaced with nonsense: what a forecast
     for `day` can see must not change."""
-    close = auction_close(day)
-    poisoned = spring.copy()
-    own_day_or_later = poisoned["local_date"] >= day
-    for column in PUBLISHED_FOR_ITS_OWN_DAY:
-        poisoned.loc[own_day_or_later, column] = 1e9
-    poisoned.loc[own_day_or_later, "currency"] = "XXX"
-    recent = poisoned["hour_utc"] > close - pd.Timedelta(days=7)
-    poisoned.loc[recent, "temperature_2m__actual"] = 1e9
-    for lead in (1, 2):
-        made = poisoned["hour_utc"] - pd.Timedelta(days=lead)
-        poisoned.loc[made + PUBLICATION_DELAY > close, f"temperature_2m__forecast_d{lead}"] = 1e9
-
-    clean, dirty = information_at(spring, day), information_at(poisoned, day)
+    clean = information_at(spring, day)
+    dirty = information_at(poisoned_after_close(spring, day), day)
 
     pd.testing.assert_frame_equal(clean.history, dirty.history)
     pd.testing.assert_frame_equal(clean.target, dirty.target)

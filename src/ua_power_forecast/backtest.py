@@ -8,16 +8,20 @@ so the number of looks is on record.
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import shutil
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import date, timedelta
+from itertools import repeat
 from pathlib import Path
 from typing import Protocol
 
 import numpy as np
 import pandas as pd
+from threadpoolctl import threadpool_limits
 
 from ua_power_forecast.cutoff import Information, information_at
 from ua_power_forecast.errors import BacktestError
@@ -70,19 +74,9 @@ def window(period: Period, since: date | None = None, until: date | None = None)
     return Period("custom", first, last)
 
 
-def run_backtest(
+def _forecast_days(
     dataset: pd.DataFrame, forecasters: Sequence[Forecaster], days: Sequence[date]
-) -> pd.DataFrame:
-    """Forecasts of every model for every hour of `days`, next to the actual price."""
-    if not forecasters or not days:
-        raise BacktestError("a backtest needs at least one model and one day")
-    present = set(dataset["local_date"])
-    missing = [day for day in days if day not in present]
-    if missing:
-        raise BacktestError(
-            f"the hourly table has no hours on {len(missing)} of the {len(days)} days, "
-            f"the first is {missing[0]}"
-        )
+) -> list[pd.DataFrame]:
     frames = []
     for day in days:
         information = information_at(dataset, day)
@@ -100,6 +94,50 @@ def run_backtest(
             if np.isinf(values).any():
                 raise BacktestError(f"{forecaster.name} gave an infinite forecast for {day}")
             frames.append(hours.assign(model=forecaster.name, forecast=values))
+    return frames
+
+
+def _forecast_days_alone(  # pragma: no cover (runs in worker processes, unseen by coverage)
+    dataset: pd.DataFrame, forecasters: Sequence[Forecaster], days: Sequence[date]
+) -> list[pd.DataFrame]:
+    """`_forecast_days` in a worker process, with one thread for the numerical libraries: many
+    workers each starting a thread per core would only make them wait for each other."""
+    with threadpool_limits(limits=1):  # type: ignore[no-untyped-call]  # untyped library
+        return _forecast_days(dataset, forecasters, days)
+
+
+def run_backtest(
+    dataset: pd.DataFrame,
+    forecasters: Sequence[Forecaster],
+    days: Sequence[date],
+    jobs: int = 1,
+) -> pd.DataFrame:
+    """Forecasts of every model for every hour of `days`, next to the actual price.
+
+    With `jobs` above one, the days are split into that many runs of consecutive days, each
+    forecast in its own process; the result is the same as with one job.
+    """
+    if not forecasters or not days:
+        raise BacktestError("a backtest needs at least one model and one day")
+    present = set(dataset["local_date"])
+    missing = [day for day in days if day not in present]
+    if missing:
+        raise BacktestError(
+            f"the hourly table has no hours on {len(missing)} of the {len(days)} days, "
+            f"the first is {missing[0]}"
+        )
+    workers = max(1, min(jobs, len(days)))
+    if workers == 1:
+        frames = _forecast_days(dataset, forecasters, days)
+    else:
+        size = -(-len(days) // workers)
+        runs = [list(days[start : start + size]) for start in range(0, len(days), size)]
+        # A fresh interpreter per worker: forking a process that already runs threads (the
+        # numerical libraries start them) can deadlock.
+        context = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(max_workers=len(runs), mp_context=context) as pool:
+            parts = pool.map(_forecast_days_alone, repeat(dataset), repeat(forecasters), runs)
+            frames = [frame for part in parts for frame in part]
     return pd.concat(frames, ignore_index=True)[list(RESULT_COLUMNS)]
 
 

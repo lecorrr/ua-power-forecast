@@ -15,24 +15,20 @@ import numpy as np
 import pandas as pd
 
 from ua_power_forecast.cutoff import Information
+from ua_power_forecast.features import CLOCK_HOURS, daily_matrix
 
 MONDAY, SATURDAY, SUNDAY = 0, 5, 6
 
 
 def clock_hour_prices(history: pd.DataFrame, day: date) -> pd.Series:
-    """The UAH price of each clock hour 0-23 of an earlier day.
+    """The UAH price of each clock hour 0-23 of an earlier day, empty if the day is missing.
 
-    The autumn clock change repeats 03:00 and the two prices are averaged; the spring change
-    skips it and it takes the mean of its neighbours. A day missing from the history gives
-    empty values, and so does an hour whose price is missing.
+    The clock changes are handled by `features.daily_matrix`.
     """
     rows = history.loc[history["local_date"] == day]
-    prices = rows.groupby("local_hour")["price_uah"].mean().reindex(range(24))
     if rows.empty:
-        return prices
-    for hour in sorted(set(range(24)) - set(rows["local_hour"])):
-        prices[hour] = (prices.get(hour - 1, np.nan) + prices.get(hour + 1, np.nan)) / 2
-    return prices
+        return pd.Series(np.nan, index=CLOCK_HOURS)
+    return daily_matrix(rows, "price_uah").iloc[0]
 
 
 @dataclass(frozen=True)

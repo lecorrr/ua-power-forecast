@@ -20,6 +20,7 @@ from ua_power_forecast import __version__, checks
 from ua_power_forecast.backtest import (
     PERIODS,
     TEST,
+    Forecaster,
     record_test_use,
     run_backtest,
     save_run,
@@ -37,6 +38,7 @@ from ua_power_forecast.contracts import (
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ConfigError, UapfError
 from ua_power_forecast.evaluation import diebold_mariano, summary
+from ua_power_forecast.lear import Lear
 from ua_power_forecast.periods import Period
 from ua_power_forecast.sources import entsoe, nbu, open_meteo
 from ua_power_forecast.sources.http import FetchOptions
@@ -45,6 +47,7 @@ from ua_power_forecast.store import DataStore
 log = logging.getLogger("ua_power_forecast")
 TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
 TABLES = ("prices", "weather", "weather_rejected", "rates", "hourly")
+FORECASTERS: dict[str, Forecaster] = {**BASELINES, "lear": Lear()}
 
 
 @dataclass
@@ -94,12 +97,22 @@ def _date(text: str) -> date:
 
 def _models(text: str) -> list[str]:
     names = [name.strip() for name in text.split(",") if name.strip()]
-    unknown = sorted(set(names) - set(BASELINES))
+    unknown = sorted(set(names) - set(FORECASTERS))
     if not names or unknown:
         raise argparse.ArgumentTypeError(
-            f"models must come from {','.join(BASELINES)}; got {text!r}"
+            f"models must come from {','.join(FORECASTERS)}; got {text!r}"
         )
     return names
+
+
+def _jobs(text: str) -> int:
+    try:
+        jobs = int(text)
+    except ValueError:
+        jobs = 0
+    if jobs < 1:
+        raise argparse.ArgumentTypeError(f"jobs must be a whole number of 1 or more; got {text!r}")
+    return jobs
 
 
 def _zones(text: str) -> list[str]:
@@ -166,8 +179,14 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument(
         "--models",
         type=_models,
-        default=list(BASELINES),
-        help=f"comma-separated models (default {','.join(BASELINES)}); naive is always run",
+        default=list(FORECASTERS),
+        help=f"comma-separated models (default {','.join(FORECASTERS)}); naive is always run",
+    )
+    backtest.add_argument(
+        "--jobs",
+        type=_jobs,
+        default=os.process_cpu_count() or 1,
+        help="processes to split the days across (default: one per CPU core)",
     )
     return parser
 
@@ -258,7 +277,8 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
     window = backtest_window(PERIODS[args.period], args.since, args.until)
     days = window.days()
     names = list(dict.fromkeys(["naive", *args.models]))
-    results = run_backtest(dataset, [BASELINES[name] for name in names], days)
+    models = [FORECASTERS[name] for name in names]
+    results = run_backtest(dataset, models, days, jobs=args.jobs)
     table = summary(results, names, baseline="naive")
     p_values = (
         {name: diebold_mariano(results, "naive", name) for name in names if name != "naive"}
@@ -273,6 +293,8 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         "first_day": window.first,
         "last_day": window.last,
         "models": names,
+        "settings": {model.name: repr(model) for model in models},
+        "jobs": args.jobs,
         "data_manifest_sha256": hashlib.sha256(store.manifest_path.read_bytes()).hexdigest(),
         "scores": table.to_dict(orient="index"),
         "p_beats_naive": p_values,
