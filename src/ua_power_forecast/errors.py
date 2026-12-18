@@ -14,7 +14,8 @@ class SourceError(UapfError):
 
 
 class StoreError(UapfError):
-    """A stored file is missing, truncated or does not match its manifest entry."""
+    """A stored file is missing, truncated or does not match its manifest entry, or a save
+    would overwrite one."""
 
 
 class DatasetError(UapfError):

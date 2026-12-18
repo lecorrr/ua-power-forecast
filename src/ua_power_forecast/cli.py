@@ -22,20 +22,13 @@ from ua_power_forecast.analysis import run_summaries
 from ua_power_forecast.backtest import (
     PERIODS,
     TEST,
-    Forecaster,
     record_test_use,
     run_backtest,
     save_run,
 )
 from ua_power_forecast.backtest import window as backtest_window
 from ua_power_forecast.baselines import BASELINES
-from ua_power_forecast.cap_hits import (
-    CAP_AWARE_SUFFIX,
-    CapBaseRate,
-    CapGbm,
-    cap_aware,
-    cap_events,
-)
+from ua_power_forecast.cap_hits import CAP_AWARE_SUFFIX, cap_aware, cap_events
 from ua_power_forecast.caps import load_caps
 from ua_power_forecast.contracts import (
     KYIV,
@@ -55,19 +48,23 @@ from ua_power_forecast.evaluation import (
     reliability,
     summary,
 )
-from ua_power_forecast.gbm import Gbm
-from ua_power_forecast.lear import Lear
+from ua_power_forecast.models import (
+    CAP_BASELINE,
+    CAP_CLASSIFIER,
+    CAP_FORECASTERS,
+    FORECASTERS,
+    MODEL_NAMES,
+    RANGE_BASELINE,
+    RANGE_FAMILIES,
+)
 from ua_power_forecast.periods import Period
 from ua_power_forecast.ranges import (
     CALIBRATED_SUFFIX,
     CALIBRATION_DAYS,
-    QUANTILES,
     RANGES,
-    NaiveQuantile,
     calibrated,
     cap_aware_quantiles,
     family_models,
-    quantile_name,
     warm_up_days,
 )
 from ua_power_forecast.sources import entsoe, nbu, open_meteo
@@ -77,27 +74,6 @@ from ua_power_forecast.store import DataStore
 log = logging.getLogger("ua_power_forecast")
 TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
 TABLES = ("prices", "weather", "weather_rejected", "rates", "hourly")
-FORECASTERS: dict[str, Forecaster] = {
-    **BASELINES,
-    "lear": Lear(),
-    "gbm": Gbm(),
-    "gbm_level": Gbm(name="gbm_level", target="level"),
-}
-# Probabilities that an hour clears at the maximum cap, scored apart from the price forecasts.
-CAP_BASELINE = "cap_base_rate"
-CAP_CLASSIFIER = "cap_gbm"  # whose probabilities make the fitted price models cap-aware
-CAP_FORECASTERS: dict[str, Forecaster] = {CAP_BASELINE: CapBaseRate(), CAP_CLASSIFIER: CapGbm()}
-# Ranges of prices from five quantiles of each hour's price, scored apart as well. A family is
-# chosen by its name and runs as one model per quantile.
-RANGE_BASELINE = "naive_range"
-RANGE_FAMILIES: dict[str, tuple[str, list[Forecaster]]] = {
-    RANGE_BASELINE: ("naive", [NaiveQuantile(quantile_name("naive", q), q) for q in QUANTILES]),
-    "gbm_range": (
-        "gbm",
-        [Gbm(name=quantile_name("gbm", q), loss="quantile", quantile=q) for q in QUANTILES],
-    ),
-}
-MODEL_NAMES = (*FORECASTERS, *CAP_FORECASTERS, *RANGE_FAMILIES)
 
 
 @dataclass

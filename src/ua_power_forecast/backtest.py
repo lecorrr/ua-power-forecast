@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
-import shutil
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -25,6 +24,7 @@ from threadpoolctl import threadpool_limits
 
 from ua_power_forecast.cutoff import Information, information_at
 from ua_power_forecast.errors import BacktestError
+from ua_power_forecast.store import save_folder
 
 RESULT_COLUMNS = (
     "model",
@@ -153,16 +153,13 @@ def run_backtest(
 
 def save_run(folder: Path, results: pd.DataFrame, record: Mapping[str, object]) -> Path:
     """Write the forecasts and the run record into `folder`, both or neither."""
-    if folder.exists():
-        raise BacktestError(f"{folder} already exists")
-    partial = folder.with_name(f"{folder.name}.partial")
-    shutil.rmtree(partial, ignore_errors=True)  # left by an interrupted run
-    partial.mkdir(parents=True)
-    results.to_parquet(partial / "forecasts.parquet", index=False)
-    text = json.dumps(record, indent=2, default=str) + "\n"
-    (partial / "run.json").write_text(text, encoding="utf-8")
-    partial.replace(folder)
-    return folder
+
+    def write(partial: Path) -> None:
+        results.to_parquet(partial / "forecasts.parquet", index=False)
+        text = json.dumps(record, indent=2, default=str) + "\n"
+        (partial / "run.json").write_text(text, encoding="utf-8")
+
+    return save_folder(folder, write)
 
 
 def record_test_use(ledger: Path, entry: Mapping[str, object]) -> int:

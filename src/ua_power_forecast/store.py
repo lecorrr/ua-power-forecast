@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import shutil
 import tarfile
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
@@ -53,6 +54,19 @@ def _atomic_write(path: Path, content: bytes) -> None:
         os.fsync(directory)
     finally:
         os.close(directory)
+
+
+def save_folder(folder: Path, write: Callable[[Path], None]) -> Path:
+    """Create `folder` holding what `write` puts in it, all of it or nothing: `write` fills a
+    partial folder, which takes the final name only once it is done."""
+    if folder.exists():
+        raise StoreError(f"{folder} already exists")
+    partial = folder.with_name(f"{folder.name}.partial")
+    shutil.rmtree(partial, ignore_errors=True)  # left by an interrupted save
+    partial.mkdir(parents=True)
+    write(partial)
+    partial.replace(folder)
+    return folder
 
 
 def _check_key(key: str) -> str:

@@ -26,7 +26,7 @@ from ua_power_forecast.backtest import (
 )
 from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cutoff import Information
-from ua_power_forecast.errors import BacktestError
+from ua_power_forecast.errors import BacktestError, StoreError
 from ua_power_forecast.store import DataStore
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -125,7 +125,7 @@ def test_a_run_is_saved_whole_or_not_at_all(tmp_path: Path, spring: pd.DataFrame
 
     assert sorted(path.name for path in folder.iterdir()) == ["forecasts.parquet", "run.json"]
     assert not (tmp_path / "backtests" / "run.partial").exists()
-    with pytest.raises(BacktestError, match="already exists"):
+    with pytest.raises(StoreError, match="already exists"):
         save_run(folder, results, {})
 
 

@@ -7,7 +7,7 @@
 | `contracts` | Time zones, zones, weather points, variables, column layouts, the auction close | nothing |
 | `errors` | `UapfError` and its subclasses | nothing |
 | `periods` | Month arithmetic and the `Period` being fetched | `errors` |
-| `store` | The data folder: atomic writes, the manifest, integrity checks, packing | `errors` |
+| `store` | The data folder: atomic writes, folders saved all or nothing, the manifest, integrity checks, packing | `errors` |
 | `sources.http` | GET with timeout and bounded retry; `RetryPolicy`, `FetchOptions` | `errors` |
 | `sources.entsoe` | ENTSO-E A44 documents to hourly prices | `contracts`, `periods`, `store`, `sources.http` |
 | `sources.open_meteo` | Actual and archived forecast weather to long rows | same |
@@ -26,7 +26,8 @@
 | `records` | What a run was made with: the git commit, the Python, the libraries and the machine | |
 | `analysis` | Finding and listing saved runs, breakdowns of them by month, hour and the cap, and SHAP summaries, for the notebooks | `cap_hits`, `cutoff`, `errors`, `evaluation`, `gbm` |
 | `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; coverage, width, Winkler score and pinball loss of ranges; the Diebold-Mariano test | `errors` |
-| `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors` |
+| `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors`, `store` |
+| `models` | Every model the commands can run, by the name the command line uses | `backtest`, `baselines`, `cap_hits`, `gbm`, `lear`, `ranges` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
 
 The sources never import each other. Only `cli` creates network clients, so every module below
