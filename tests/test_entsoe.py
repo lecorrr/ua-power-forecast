@@ -182,6 +182,42 @@ def test_other_http_errors_fail_at_once_and_persistent_outages_fail_in_the_end(
     assert len(sleep.waits) == 3
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        requests.ReadTimeout("Read timed out. (read timeout=60)"),
+        requests.ConnectionError("Connection aborted."),
+    ],
+    ids=["no answer in time", "dropped connection"],
+)
+def test_an_answer_that_never_comes_is_retried_like_an_outage(
+    sleep: SleepLog, failure: Exception
+) -> None:
+    class Slow(FakeClient):
+        def query_day_ahead_prices(
+            self, country_code: str, start: pd.Timestamp, end: pd.Timestamp
+        ) -> str:
+            self.calls.append((country_code, start, end))
+            if len(self.calls) < 3:
+                raise failure
+            return HU_XML.decode("utf-8")
+
+    assert entsoe.download_month(Slow({}), "PL", date(2024, 5, 1), sleep=sleep) == HU_XML
+    assert sleep.waits == [5.0, 10.0]
+
+
+def test_a_source_that_never_answers_fails_in_the_end_naming_zone_and_month(
+    sleep: SleepLog,
+) -> None:
+    timeout = requests.ReadTimeout("Read timed out. (read timeout=60)")
+    client = FakeClient({("PL", "2024-05"): timeout})
+
+    with pytest.raises(SourceError, match=r"ENTSO-E prices for PL 2024-05: .*Read timed out"):
+        entsoe.download_month(client, "PL", date(2024, 5, 1), sleep=sleep)
+    assert len(client.calls) == 4
+    assert sleep.waits == [5.0, 10.0, 20.0]
+
+
 def test_fetch_keeps_settled_months_and_downloads_the_rest(
     store: DataStore, sleep: SleepLog
 ) -> None:

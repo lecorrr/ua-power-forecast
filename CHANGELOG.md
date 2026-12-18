@@ -26,6 +26,10 @@
   test on the Brier score and a reliability table; `uapf backtest` prints them in a table of
   their own and runs the base rate with any cap model.
 - Saved backtest forecasts keep each hour's maximum cap.
+- An ENTSO-E request that gets no answer within 60 s, or loses its connection, is retried with
+  growing waits like an outage. `uapf fetch prices` used to stop with a traceback the first time
+  the server was that slow; after four tries it now stops with a message naming the zone and
+  month, and running it again resumes where it stopped.
 
 ## 0.1.0 - 2026-12-17
 

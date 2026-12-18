@@ -86,15 +86,21 @@ def download_month(
             status = error.response.status_code if error.response is not None else None
             if status not in RETRY_STATUSES or attempt == policy.attempts:
                 raise SourceError(f"ENTSO-E prices for {zone} {month:%Y-%m}: {error}") from None
-            wait_s = policy.wait_s(attempt)
-            log.warning(
-                "ENTSO-E answered HTTP %s for %s %s; retrying in %.0f s",
-                status,
-                zone,
-                month,
-                wait_s,
-            )
-            sleep(wait_s)
+            reason = f"answered HTTP {status}"
+        except (requests.Timeout, requests.ConnectionError) as error:
+            # entsoe-py retries a dropped connection three times but never an answer that does
+            # not come; both are the server being busy, and both get the outage treatment.
+            if attempt == policy.attempts:
+                raise SourceError(
+                    f"ENTSO-E prices for {zone} {month:%Y-%m}: no answer after "
+                    f"{policy.attempts} tries ({error}); run the command again later"
+                ) from None
+            reason = "did not answer" if isinstance(error, requests.Timeout) else "dropped us"
+        wait_s = policy.wait_s(attempt)
+        log.warning(
+            "ENTSO-E %s for %s %s; retrying in %.0f s", reason, zone, f"{month:%Y-%m}", wait_s
+        )
+        sleep(wait_s)
     raise AssertionError("unreachable: the loop returns or raises")  # pragma: no cover
 
 
