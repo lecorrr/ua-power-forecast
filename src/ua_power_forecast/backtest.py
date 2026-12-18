@@ -34,6 +34,7 @@ RESULT_COLUMNS = (
     "hour_utc",
     "actual",
     "cap_max_uah",
+    "cap_min_uah",
     "forecast",
 )
 
@@ -83,7 +84,15 @@ def _forecast_days(
         information = information_at(dataset, day)
         hours = dataset.loc[
             dataset["local_date"] == day,
-            ["local_date", "hour_index", "local_hour", "hour_utc", "price_uah", "cap_max_uah"],
+            [
+                "local_date",
+                "hour_index",
+                "local_hour",
+                "hour_utc",
+                "price_uah",
+                "cap_max_uah",
+                "cap_min_uah",
+            ],
         ].rename(columns={"price_uah": "actual"})
         for forecaster in forecasters:
             values = np.asarray(forecaster.forecast(information), dtype=float)

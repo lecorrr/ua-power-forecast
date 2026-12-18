@@ -75,9 +75,46 @@ Hours that clear at the maximum price cap are forecast apart, as probabilities: 
 is the share of the last 28 days on which the hour did, and `cap_gbm` a LightGBM classifier. They
 get their own table, with the Brier score, log loss, the Brier skill score against the base rate
 and a Diebold-Mariano test on the Brier score; the run record also keeps a reliability table.
+When `cap_gbm` runs, LEAR and the trees are also scored cap-aware (`lear+cap` and so on): kept
+within the hour's caps, and set to the maximum cap where the classifier gives it at least even
+odds, since the cap is then the median of what can happen.
 
 The command prints MAE, RMSE, sMAPE, rMAE and a Diebold-Mariano p-value against `naive` for each
 price model. See [ARCHITECTURE.md](ARCHITECTURE.md) for what a forecast may know and why.
+
+## Results so far
+
+The validation year, 1 December 2024 to 30 November 2025, 8,760 hours; the test year has not been
+opened. MAE and RMSE are in UAH/MWh, rMAE is MAE relative to `naive`, and p is the
+Diebold-Mariano p-value for beating it. The same data pack gives the same numbers on another
+machine.
+
+| model | MAE | RMSE | sMAPE | rMAE | p |
+|---|---|---|---|---|---|
+| naive | 939.1 | 1,516.7 | 30.8% | 1.000 | |
+| naive_d1 | 922.8 | 1,503.0 | 28.9% | 0.983 | 0.248 |
+| naive_d7 | 1,161.3 | 1,804.6 | 36.2% | 1.237 | 1.000 |
+| lear | 951.9 | 1,370.6 | 29.5% | 1.014 | 0.701 |
+| lear+cap | 909.8 | 1,341.5 | 28.9% | 0.969 | 0.091 |
+| gbm | 820.8 | 1,281.7 | 27.6% | 0.874 | < 0.001 |
+| **gbm+cap** | **809.9** | 1,282.0 | **27.1%** | **0.862** | < 0.001 |
+| gbm_level | 834.2 | 1,276.6 | 27.5% | 0.888 | < 0.001 |
+| gbm_level+cap | 819.7 | 1,274.9 | 27.1% | 0.873 | < 0.001 |
+
+13.1% of the hours cleared at the maximum cap; `cap_gbm` forecast them with a Brier skill score
+of 0.209 over the base rate (p < 0.001).
+
+- The trees beat the naive forecast by 11 to 14%; LEAR does not. It loses only in the hours that
+  clear at the cap, where its least-squares fit aims between "at the cap" and "well below" and
+  misses both; below the cap it beats naive.
+- Cap-aware forecasts improve every model, each with p < 0.001 against its own raw version. The
+  idea came from studying this year's errors, so the gain here is optimistic: the test year will
+  say how much of it holds.
+- Forecasting the change from the day before, not the price, paid off where it was meant to: in
+  August 2025, when the evening cap went from 9,000 to 15,000, `gbm` scored 0.788 and `gbm_level`
+  0.880.
+
+[ARCHITECTURE.md](ARCHITECTURE.md#what-the-validation-year-showed) has the details.
 
 ## The data folder
 

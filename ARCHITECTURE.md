@@ -21,7 +21,7 @@
 | `baselines` | Naive forecasts: an earlier day's prices, clock hour by clock hour | `cutoff`, `features` |
 | `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features` |
 | `gbm` | Gradient-boosted trees (LightGBM) for all 24 hours at once, and SHAP explanations of their forecasts | `cutoff`, `features`, `errors` |
-| `cap_hits` | Hours at the maximum cap: the event, a base rate and a LightGBM classifier | `cutoff`, `evaluation`, `features`, `gbm` |
+| `cap_hits` | Hours at the maximum cap: the event, a base rate, a LightGBM classifier, and cap-aware price forecasts | `cutoff`, `errors`, `evaluation`, `features`, `gbm` |
 | `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; the Diebold-Mariano test | `errors` |
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
@@ -130,8 +130,9 @@ model sees does not change.
   many more (about 290 complete days for 223 inputs in December 2024, ten months into the
   forecast archive) the estimate comes out small and the AIC keeps far more inputs. On made-up
   data shaped like that, the newer estimate sometimes kept 80 inputs and the reference one never
-  more than 24. The first validation run, made with the newer estimate, scored LEAR at an rMAE
-  of 0.976.
+  more than 24. On the real validation year the newer estimate scored LEAR at an rMAE of 0.976
+  and the reference one at 1.014: the penalty is not what holds LEAR back (see "What the
+  validation year showed").
 - **Fitting:** every day, on the last 364 and the last 728 days, keeping only days with every
   input and price present, and leaving out a window with fewer than 56 such days. The forecast
   is the mean of the windows fitted.
@@ -208,6 +209,52 @@ which Ukrainian evening peaks often do.
   skill of 0.24 over four weeks and a lower log loss than the base rate.
 - The saved forecasts keep each hour's maximum cap, so the event can be worked out again from
   them.
+
+## Cap-aware forecasts
+
+`cap_hits.cap_aware` adds, for each fitted price model, a version that respects the caps:
+
+- each forecast is kept between the hour's minimum and maximum cap, since a price outside them
+  cannot clear; on the validation year the trees had forecast 332 (`gbm`) and 422 (`gbm_level`)
+  hours above the cap;
+- where `cap_gbm` gives the hour at least even odds of clearing at the maximum cap, the forecast
+  is the cap. The cap is then the median of what can happen, and the median is the forecast
+  with the lowest expected absolute error; one half is where that starts, not a tuned value.
+
+It works on backtest results after the fact, with nothing refitted, and the scores count the
+cap-aware versions like any other model (`lear+cap`, `gbm+cap`, `gbm_level+cap`).
+
+## What the validation year showed
+
+The first run on real prices, December 2024 to November 2025 (the table is in the README):
+
+- **LEAR loses only at the cap.** In the 87% of hours that cleared below the maximum cap its MAE
+  was 978 against naive's 1,026; in the 13% at the cap, 779 against 361. In evening hours that
+  ended at the cap it forecast 9,175 on average against an actual 10,182. The naive forecast
+  repeats yesterday's cap and is often exactly right, while LEAR aims at the average of what can
+  happen; when an hour clears either at the cap or well below it, that average is far from both.
+  Its worst hours were 15:00 to 21:00 (rMAE 1.07 to 1.22), when prices often stop at a cap:
+  16:00 did a third of the time, under the day band's 5,600.
+- **The loss explains most of it.** The same trees fitted with the L2 loss, aiming at the mean
+  instead of the median, scored an rMAE of 0.930 instead of 0.874, with the same RMSE (1,284.6
+  against 1,281.7) and an MAE at the cap a third higher (575 against 432). LEAR's linear fit in
+  the asinh scale adds to it.
+- **The penalty does not.** LEAR scored 0.976 with scikit-learn's newer noise estimate and 1.014
+  with the reference one, and neither beats naive.
+- **Cap-aware forecasts help every model**: `lear+cap` 0.969, `gbm+cap` 0.862, `gbm_level+cap`
+  0.873, each better than its raw model with p < 0.001, and `gbm+cap` against `gbm_level+cap`
+  with p = 0.079. They came from studying this year's errors, so the test year is their honest
+  measure.
+- **The change target did its job.** In August 2025, when the evening cap rose from 9,000 to
+  15,000, `gbm` scored 0.788 and `gbm_level` 0.880; over the year, in the hours from 19:00 to
+  21:00 where that cap applies, `gbm` scored 0.86 to 0.93 and `gbm_level` 0.94 to 1.09.
+- **In October 2025 every fitted model did worse than naive** (`gbm` 1.069, LEAR 1.190);
+  November had the most hours at the cap (31%), and LEAR its worst month (1.243).
+- **Reproducible:** the run gives the same numbers to the last digit on two machines from the
+  same data pack.
+
+The breakdowns by hour, by month and by hours at the cap, and the L2 experiment, were one-off
+analyses of the saved forecasts; the exploration notebooks (part 2) will hold them.
 
 ## Open questions
 

@@ -27,7 +27,13 @@ from ua_power_forecast.backtest import (
 )
 from ua_power_forecast.backtest import window as backtest_window
 from ua_power_forecast.baselines import BASELINES
-from ua_power_forecast.cap_hits import CapBaseRate, CapGbm, cap_events
+from ua_power_forecast.cap_hits import (
+    CAP_AWARE_SUFFIX,
+    CapBaseRate,
+    CapGbm,
+    cap_aware,
+    cap_events,
+)
 from ua_power_forecast.caps import load_caps
 from ua_power_forecast.contracts import (
     KYIV,
@@ -63,7 +69,8 @@ FORECASTERS: dict[str, Forecaster] = {
 }
 # Probabilities that an hour clears at the maximum cap, scored apart from the price forecasts.
 CAP_BASELINE = "cap_base_rate"
-CAP_FORECASTERS: dict[str, Forecaster] = {CAP_BASELINE: CapBaseRate(), "cap_gbm": CapGbm()}
+CAP_CLASSIFIER = "cap_gbm"  # whose probabilities make the fitted price models cap-aware
+CAP_FORECASTERS: dict[str, Forecaster] = {CAP_BASELINE: CapBaseRate(), CAP_CLASSIFIER: CapGbm()}
 MODEL_NAMES = (*FORECASTERS, *CAP_FORECASTERS)
 
 
@@ -199,7 +206,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=list(MODEL_NAMES),
         help=(
             f"comma-separated models (default {','.join(MODEL_NAMES)}); naive is always run, "
-            f"and {CAP_BASELINE} with any other cap model"
+            f"{CAP_BASELINE} with any other cap model, and with {CAP_CLASSIFIER} each fitted "
+            f"price model is also scored cap-aware, as <model>{CAP_AWARE_SUFFIX}"
         ),
     )
     backtest.add_argument(
@@ -279,12 +287,12 @@ def _pack(args: argparse.Namespace, store: DataStore) -> int:
 
 def _scores_text(table: pd.DataFrame, p_values: dict[str, float]) -> list[str]:
     lines = [
-        f"{'model':<10}{'hours':>8}{'MAE':>10}{'RMSE':>10}{'sMAPE':>8}{'rMAE':>8}  p (beats naive)"
+        f"{'model':<14}{'hours':>8}{'MAE':>10}{'RMSE':>10}{'sMAPE':>8}{'rMAE':>8}  p (beats naive)"
     ]
     for model, row in table.iterrows():
         p_value = f"{p_values[str(model)]:.3f}" if str(model) in p_values else "-"
         lines.append(
-            f"{model!s:<10}{int(row['hours']):>8,}{row['mae']:>10.1f}{row['rmse']:>10.1f}"
+            f"{model!s:<14}{int(row['hours']):>8,}{row['mae']:>10.1f}{row['rmse']:>10.1f}"
             f"{row['smape']:>7.1f}%{row['rmae']:>8.3f}  {p_value}"
         )
     return lines
@@ -320,6 +328,21 @@ def _cap_scores(results: pd.DataFrame, names: list[str]) -> tuple[dict[str, obje
     return record, lines
 
 
+def _with_cap_aware(
+    results: pd.DataFrame, names: list[str], cap_names: list[str]
+) -> tuple[pd.DataFrame, list[str]]:
+    """Results and price-model names with the cap-aware versions of the fitted price models
+    added, when the cap classifier ran."""
+    fitted = [name for name in names if name not in BASELINES]
+    if CAP_CLASSIFIER not in cap_names or not fitted:
+        return results, names
+    aware = cap_aware(results, fitted, CAP_CLASSIFIER)
+    return (
+        pd.concat([results, aware], ignore_index=True),
+        [*names, *(name + CAP_AWARE_SUFFIX for name in fitted)],
+    )
+
+
 def _backtest(args: argparse.Namespace, store: DataStore, services: Services) -> int:
     dataset = store.read_table("hourly") if store.has_table("hourly") else pd.DataFrame()
     if dataset.empty:
@@ -332,6 +355,7 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         cap_names = list(dict.fromkeys([CAP_BASELINE, *cap_names]))
     models = [FORECASTERS[name] for name in names] + [CAP_FORECASTERS[name] for name in cap_names]
     results = run_backtest(dataset, models, days, jobs=args.jobs)
+    results, names = _with_cap_aware(results, names, cap_names)
     table = summary(results, names, baseline="naive")
     p_values = (
         {name: diebold_mariano(results, "naive", name) for name in names if name != "naive"}

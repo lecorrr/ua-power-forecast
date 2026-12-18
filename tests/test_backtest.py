@@ -43,6 +43,7 @@ def test_every_hour_of_every_day_gets_a_forecast_from_every_model(spring: pd.Dat
     naive = results[results["model"] == "naive"].set_index("hour_utc")
     pd.testing.assert_series_equal(naive["actual"], hours["price_uah"], check_names=False)
     pd.testing.assert_series_equal(naive["cap_max_uah"], hours["cap_max_uah"])
+    pd.testing.assert_series_equal(naive["cap_min_uah"], hours["cap_min_uah"])
 
 
 def test_splitting_the_days_across_processes_gives_the_same_forecasts(
@@ -258,6 +259,29 @@ def test_cap_models_are_scored_apart_against_their_own_baseline(
     reliability = record["cap_reliability"]["cap_gbm"]
     assert sum(row["hours"] for row in reliability) == record["cap_scores"]["cap_gbm"]["hours"]
     assert record["cap_scores"]["cap_gbm"]["hours"] == 5 * 24
+
+
+def test_with_the_classifier_the_fitted_models_are_scored_cap_aware_as_well(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = DataStore(tmp_path / "data")
+    store.write_table(
+        "hourly", with_cap_hits(synthetic_hourly(date(2024, 2, 1), date(2025, 2, 10)))
+    )
+    days = ("--since", "2025-02-03", "--until", "2025-02-05")
+
+    assert backtest(store, *days, "--models", "gbm,cap_gbm", "--jobs", "1") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in lines[2:5]] == ["naive", "gbm", "gbm+cap"]
+    folder = store.root / "backtests" / "20261218T090000Z-custom"
+    record = json.loads((folder / "run.json").read_text())
+    assert record["models"] == ["naive", "gbm", "gbm+cap", "cap_base_rate", "cap_gbm"]
+    assert set(record["p_beats_naive"]) == {"gbm", "gbm+cap"}
+    forecasts = pd.read_parquet(folder / "forecasts.parquet")
+    aware = forecasts.loc[forecasts["model"] == "gbm+cap"]
+    assert len(aware) == 3 * 24
+    assert (aware["forecast"] <= aware["cap_max_uah"]).all()
 
 
 @pytest.mark.parametrize("jobs", ["0", "-2", "many"])

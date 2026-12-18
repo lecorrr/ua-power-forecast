@@ -10,10 +10,16 @@ each hour of the day a probability of doing so:
   that were, and how far the price the day before was below the hour's cap.
 
 An hour is at the cap when its price is within AT_CAP_WITHIN_UAH of the maximum cap, or above it.
+
+`cap_aware` turns a price forecast into one that respects the caps: kept between the hour's
+minimum and maximum, and set to the maximum where the classifier gives the hour a probability of
+at least one half of clearing there. The cap is then the median of what can happen, and the
+median is the forecast with the lowest expected absolute error.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -22,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from ua_power_forecast.cutoff import Information
+from ua_power_forecast.errors import BacktestError
 from ua_power_forecast.evaluation import common_hours
 from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix
 from ua_power_forecast.gbm import gbm_rows, lightgbm_parameters
@@ -30,6 +37,8 @@ from ua_power_forecast.gbm import gbm_rows, lightgbm_parameters
 # counts a price that stopped just short of it.
 AT_CAP_WITHIN_UAH = 1.0
 DAY = len(CLOCK_HOURS)  # rows of the long table per day
+CAP_AWARE_SUFFIX = "+cap"
+CAP_AWARE_FROM = 0.5  # from here on the cap is the median of what can happen; not tuned
 
 
 def at_cap(prices: np.ndarray, caps: np.ndarray) -> np.ndarray:
@@ -55,6 +64,26 @@ def cap_events(results: pd.DataFrame, models: list[str]) -> pd.DataFrame:
     wide = common_hours(results, models, with_columns=("cap_max_uah",))
     event = at_cap(wide["actual"].to_numpy(), wide["cap_max_uah"].to_numpy())
     return wide.assign(event=event).dropna(subset=["event"])
+
+
+def cap_aware(results: pd.DataFrame, models: Sequence[str], classifier: str) -> pd.DataFrame:
+    """The forecasts of `models` in backtest results, made to respect the caps, as rows named
+    `<model>+cap`: each kept between its hour's minimum and maximum cap, and set to the maximum
+    where `classifier` gave the hour at least CAP_AWARE_FROM of clearing there. An hour without a
+    forecast stays without one, and one without a probability is only kept within the caps."""
+    missing = sorted({*models, classifier} - set(results["model"]))
+    if missing:
+        raise BacktestError(f"no forecasts from {', '.join(missing)} in these results")
+    probability = results.loc[results["model"] == classifier].set_index("hour_utc")["forecast"]
+    aware = []
+    for model in models:
+        rows = results.loc[results["model"] == model].copy()
+        kept = rows["forecast"].clip(lower=rows["cap_min_uah"], upper=rows["cap_max_uah"])
+        likely = (rows["hour_utc"].map(probability) >= CAP_AWARE_FROM) & kept.notna()
+        rows["forecast"] = kept.where(~likely, rows["cap_max_uah"])
+        rows["model"] = model + CAP_AWARE_SUFFIX
+        aware.append(rows)
+    return pd.concat(aware, ignore_index=True)
 
 
 @dataclass(frozen=True)

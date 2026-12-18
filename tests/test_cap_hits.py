@@ -13,10 +13,12 @@ from ua_power_forecast.cap_hits import (
     CapBaseRate,
     CapGbm,
     at_cap,
+    cap_aware,
     cap_events,
     cap_rows,
 )
 from ua_power_forecast.cutoff import information_at
+from ua_power_forecast.errors import BacktestError
 from ua_power_forecast.evaluation import brier_diebold_mariano, probability_summary
 from ua_power_forecast.features import MIN_DAYS
 
@@ -122,3 +124,47 @@ def test_too_little_history_gives_empty_probabilities(spring: pd.DataFrame) -> N
 def test_a_window_too_short_to_learn_from_is_refused() -> None:
     with pytest.raises(ValueError, match=f"window must be at least {MIN_DAYS} days; got 30"):
         CapGbm(window=30)
+
+
+def evening_results(forecasts: list[float], probabilities: list[float]) -> pd.DataFrame:
+    """Backtest results for six evening hours of 1 August 2025: one price model and the
+    classifier, with a 15,000 cap and a floor of 10 except in the fifth hour."""
+    hours = pd.DataFrame(
+        {
+            "local_date": date(2025, 8, 1),
+            "hour_index": range(6),
+            "local_hour": range(17, 23),
+            "hour_utc": pd.date_range("2025-08-01 14:00", periods=6, freq="h", tz="UTC"),
+            "actual": 15000.0,
+            "cap_max_uah": 15000.0,
+            "cap_min_uah": [10.0, 10.0, 10.0, 10.0, np.nan, 10.0],
+        }
+    )
+    return pd.concat(
+        [
+            hours.assign(model="gbm", forecast=forecasts),
+            hours.assign(model="cap_gbm", forecast=probabilities),
+        ],
+        ignore_index=True,
+    )
+
+
+def test_cap_aware_forecasts_keep_to_the_caps_and_take_the_cap_when_likely() -> None:
+    results = evening_results(
+        forecasts=[16000.0, 5.0, 9000.0, 9000.0, -50.0, np.nan],
+        probabilities=[0.2, 0.1, 0.5, np.nan, 0.3, 0.9],
+    )
+
+    aware = cap_aware(results, ["gbm"], "cap_gbm")
+
+    assert set(aware["model"]) == {"gbm+cap"}
+    # above the cap; below the floor; even odds; no probability; no floor; no forecast
+    expected = [15000.0, 10.0, 15000.0, 9000.0, -50.0, np.nan]
+    np.testing.assert_array_equal(aware["forecast"], expected)
+
+
+def test_cap_aware_forecasts_need_the_model_and_the_classifier() -> None:
+    results = evening_results([9000.0] * 6, [0.5] * 6)
+
+    with pytest.raises(BacktestError, match="no forecasts from cap_lgbm, lear"):
+        cap_aware(results, ["lear", "gbm"], "cap_lgbm")

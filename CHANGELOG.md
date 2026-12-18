@@ -38,6 +38,10 @@
   the ten months of forecasts the archive had in December 2024; the first validation run scored
   LEAR at an rMAE of 0.976 with it. A window now needs 56 complete days, as the trees do
   (`features.MIN_DAYS`).
+- Cap-aware price forecasts: with `cap_gbm`, LEAR and the trees are also scored as `<model>+cap`,
+  kept within the hour's caps and set to the maximum cap where the classifier gives at least
+  even odds. Saved forecasts keep each hour's minimum cap too.
+- The README has the validation year's results and ARCHITECTURE.md what they showed.
 
 ## 0.1.0 - 2026-12-17
 
