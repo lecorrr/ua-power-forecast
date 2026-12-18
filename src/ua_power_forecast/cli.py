@@ -36,7 +36,9 @@ from ua_power_forecast.contracts import (
     PRICE_HISTORY_START,
     PRICE_ZONES,
     RATE_HISTORY_START,
+    TARGET_ZONE,
 )
+from ua_power_forecast.cutoff import auction_close
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ConfigError, UapfError
 from ua_power_forecast.evaluation import (
@@ -48,6 +50,7 @@ from ua_power_forecast.evaluation import (
     reliability,
     summary,
 )
+from ua_power_forecast.forecast import forecast_day, forecast_lines, save_forecast
 from ua_power_forecast.models import (
     CAP_BASELINE,
     CAP_CLASSIFIER,
@@ -221,22 +224,36 @@ def build_parser() -> argparse.ArgumentParser:
             f"or not, is also scored calibrated, as <name>{CALIBRATED_SUFFIX}"
         ),
     )
-    backtest.add_argument(
+    _add_run_options(backtest, "the fitted range families also forecast")
+    forecast = commands.add_parser(
+        "forecast", help="forecast the next delivery day with the chosen models, or replay one"
+    )
+    forecast.add_argument(
+        "--day",
+        type=_date,
+        default=None,
+        help="delivery day (default: the day after the last Ukrainian price in the data)",
+    )
+    _add_run_options(forecast, "the models also forecast")
+    return parser
+
+
+def _add_run_options(command: argparse.ArgumentParser, warm_up: str) -> None:
+    command.add_argument(
         "--calibration-days",
         type=_at_least_one("calibration days"),
         default=CALIBRATION_DAYS,
         help=(
-            "earlier days whose misses calibrate each day's ranges; the fitted range families "
-            f"also forecast that many days before the first (default {CALIBRATION_DAYS})"
+            f"earlier days whose misses calibrate each day's ranges; {warm_up} that many "
+            f"days before the first (default {CALIBRATION_DAYS})"
         ),
     )
-    backtest.add_argument(
+    command.add_argument(
         "--jobs",
         type=_at_least_one("jobs"),
         default=os.process_cpu_count() or 1,
         help="processes to split the days across (default: one per CPU core)",
     )
-    return parser
 
 
 def _fetch(args: argparse.Namespace, store: DataStore, services: Services) -> int:
@@ -530,6 +547,51 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
     return 0
 
 
+def _last_price_day(prices: pd.DataFrame) -> date:
+    known = prices.loc[(prices["zone"] == TARGET_ZONE) & prices["price"].notna(), "hour_utc"]
+    if known.empty:
+        raise ConfigError("there are no Ukrainian prices yet: run `uapf fetch prices`, then build")
+    last: date = pd.Timestamp(known.max()).tz_convert(KYIV).date()
+    return last
+
+
+def _forecast(args: argparse.Namespace, store: DataStore, services: Services) -> int:
+    started = time.monotonic()
+    absent = [name for name in ("prices", "weather", "rates") if not store.has_table(name)]
+    if absent:
+        raise ConfigError(
+            f"there is no {' or '.join(absent)} table yet: fetch the sources, then `uapf build`"
+        )
+    prices = store.read_table("prices")
+    last_price_day = _last_price_day(prices)
+    day = args.day or last_price_day + timedelta(days=1)
+    weather, rates = store.read_table("weather"), store.read_table("rates")
+    dataset = build_dataset(prices, weather, rates, load_caps(args.caps), through=day)
+    forecast = forecast_day(dataset, day, jobs=args.jobs, calibration_days=args.calibration_days)
+    now = services.now()
+    print("\n".join(forecast_lines(forecast, now)))
+    record = {
+        "created_utc": now.isoformat(),
+        "uapf_version": __version__,
+        "day": day,
+        "auction_close_utc": auction_close(day).isoformat(),
+        "replay": now >= auction_close(day),
+        "last_price_day": last_price_day,
+        "calibration_days": args.calibration_days,
+        "calibrated_on": forecast.calibrated_on,
+        "models": forecast.models,
+        "jobs": args.jobs,
+        "data_manifest_sha256": hashlib.sha256(store.manifest_path.read_bytes()).hexdigest(),
+        **services.provenance(),
+        "duration_s": round(time.monotonic() - started, 1),
+    }
+    folder = save_forecast(
+        store.root / "forecasts" / f"{now:%Y%m%dT%H%M%SZ}-{day}", forecast, record
+    )
+    print(f"saved {folder}")
+    return 0
+
+
 def _duration(seconds: object) -> str:
     if not isinstance(seconds, int | float) or pd.isna(seconds):
         return "-"
@@ -583,6 +645,7 @@ def run(argv: Sequence[str] | None = None, services: Services | None = None) -> 
         "runs": lambda: _runs(store),
         "pack": lambda: _pack(args, store),
         "backtest": lambda: _backtest(args, store, services),
+        "forecast": lambda: _forecast(args, store, services),
     }
     try:
         return commands[args.command]()

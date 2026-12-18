@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
 import pytest
-from helpers import fixture_bytes
+from helpers import fixture_bytes, synthetic_tables
 
 from ua_power_forecast.caps import load_caps
 from ua_power_forecast.dataset import build_dataset
@@ -122,3 +122,30 @@ def test_the_autumn_day_has_two_three_oclock_hours() -> None:
     assert dataset["hour_index"].tolist() == list(range(25))
     assert (dataset["local_hour"] == 3).sum() == 2
     assert dataset["hours_in_day"].unique().tolist() == [25]
+
+
+def test_a_coming_day_gets_its_rows_before_its_prices_are_known() -> None:
+    sunday = date(2025, 3, 30)  # the spring clock change: 23 hours
+    prices, weather, rates = synthetic_tables(
+        date(2025, 3, 1), sunday - timedelta(days=1), weather_through=sunday
+    )
+    plain = build_dataset(prices, weather, rates, load_caps())
+
+    extended = build_dataset(prices, weather, rates, load_caps(), through=sunday)
+
+    coming = extended.loc[extended["local_date"] == sunday]
+    assert len(coming) == 23
+    assert coming["price_uah"].isna().all()
+    assert coming["cap_max_uah"].notna().all()
+    assert coming["temperature_2m__forecast_d2"].notna().all()
+    assert coming["is_weekend"].all()
+    pd.testing.assert_frame_equal(extended.iloc[: len(plain)], plain)
+
+
+def test_a_day_already_priced_does_not_change_the_table() -> None:
+    tables = synthetic_tables(date(2025, 3, 1), date(2025, 3, 10))
+
+    pd.testing.assert_frame_equal(
+        build_dataset(*tables, load_caps(), through=date(2025, 3, 5)),
+        build_dataset(*tables, load_caps()),
+    )

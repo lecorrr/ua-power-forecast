@@ -15,7 +15,7 @@
 | `days` | Kyiv delivery days: weekends, holidays, martial law, 23- and 25-hour days | `contracts` |
 | `caps` | The price cap table and its lookup | `errors` |
 | `checks` | Findings about files and tables | `contracts`, `store` |
-| `dataset` | The hourly table that notebooks and models start from | `caps`, `days`, `contracts` |
+| `dataset` | The hourly table that notebooks and models start from, through a coming day if asked | `caps`, `days`, `contracts` |
 | `cutoff` | What a forecast for a delivery day may know when its auction closes | `contracts`, `dataset`, `errors` |
 | `features` | Day-by-hour matrices, with the one rule for the clock changes; naming a missing input | `errors` |
 | `baselines` | Naive forecasts: an earlier day's prices, clock hour by clock hour | `cutoff`, `features` |
@@ -28,6 +28,7 @@
 | `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; coverage, width, Winkler score and pinball loss of ranges; the Diebold-Mariano test | `errors` |
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors`, `store` |
 | `models` | Every model the commands can run, by the name the command line uses | `backtest`, `baselines`, `cap_hits`, `gbm`, `lear`, `ranges` |
+| `forecast` | One delivery day with the chosen models: the inputs it needs, the forecast, its text and files | `backtest`, `cap_hits`, `cutoff`, `errors`, `features`, `models`, `ranges`, `store` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
 
 The sources never import each other. Only `cli` creates network clients, so every module below
@@ -271,6 +272,34 @@ runs as one model per quantile (`gbm_q05` to `gbm_q95`), so the backtest needs n
   the cap and 88.9% of the others, and 85.7% to 95.7% month by month. The guarantee behind the
   method assumes the misses of different days are exchangeable, which prices are not; the
   rolling window is the practical answer, and the test year the real check.
+
+## Forecasting a coming day
+
+`uapf forecast` runs the chosen models for one delivery day, by default the day after the last
+Ukrainian price:
+
+- **The table through the day.** The command builds the hourly table again from the processed
+  tables, through the day to forecast, so that the day has rows before its prices exist; the
+  stored table stays history only. Rebuilt without that extension, it equals the stored table.
+- **What it refuses.** Without the Ukrainian prices of the day before, a two-day-ahead forecast
+  for each weather variable or the day's maximum cap, it stops and names each gap with the
+  command that fills it. Other gaps, such as a missing neighbour price, are left to the models,
+  as the backtest leaves them.
+- **The chosen models.** The quantile trees, cap-aware and calibrated (`gbm+cap+cqr`), and the
+  cap classifier. The forecast is their median rather than `gbm+cap`: on the validation year the
+  two scored the same (an MAE of 809.5 against 809.9), but `gbm+cap` fell outside the 50% range
+  in 1.9% of the hours, and a client cannot use a forecast that its own range contradicts.
+- **The same steps as the backtest.** The models also forecast the 28 days before the day,
+  each from what was known at its own close, and the calibration uses their misses. A replayed
+  past day therefore gives exactly the backtest's numbers, and a test checks that to the last
+  digit.
+- **The test year.** A forecast learns from every earlier day, the test year included, as a
+  model in service would. It shows no score for those days, so it is not a use of the test year
+  and does not go into the ledger.
+- **What it keeps.** `data/forecasts/<time>-<day>/` holds `forecast.csv`, prices rounded to the
+  kopiyka, and `forecast.json`, the record: the day and its close, whether the forecast was made
+  after the close, the last price day, the days it calibrated on, every model's settings, the
+  data manifest's hash, the code and the machine, and how long it took.
 
 ## What the validation year showed
 

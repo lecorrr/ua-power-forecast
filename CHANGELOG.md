@@ -63,6 +63,13 @@
   differed from it, the Python, library versions, processor and core count, and the run's
   duration; `uapf runs` lists the saved runs, newest first, with the best point model and range
   family of each.
+- `uapf forecast` forecasts the next delivery day, or replays a past one, with the chosen models:
+  each hour's forecast (the median of the calibrated ranges), its 50% and 90% ranges and the
+  chance of the maximum cap. It names any missing input with the command that fetches it, and
+  saves the hours as CSV with a record. `build_dataset` can run the table through a day whose
+  prices are not known yet.
+- The model registry moved to `models` and saving a folder all or nothing to `store`, for the
+  backtest and the forecast to share.
 
 ## 0.1.0 - 2026-12-17
 

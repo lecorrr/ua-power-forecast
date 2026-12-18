@@ -8,6 +8,7 @@ neighbour prices of the same hour. What a forecast may use at the auction close 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -27,9 +28,15 @@ CALENDAR_COLUMNS = (
 )
 
 
-def _hour_frame(target: pd.DataFrame) -> pd.DataFrame:
-    """Every hour from the first to the last target price, so gaps become visible rows."""
-    hours = pd.date_range(target["hour_utc"].min(), target["hour_utc"].max(), freq="h")
+def _hour_frame(target: pd.DataFrame, through: date | None = None) -> pd.DataFrame:
+    """Every hour from the first target price to the last, or to the end of the Kyiv day
+    `through` when that is later, so gaps and days still to be forecast become visible rows."""
+    last = target["hour_utc"].max()
+    if through is not None:
+        next_midnight = pd.Timestamp(through + timedelta(days=1)).tz_localize(KYIV)
+        last = max(last, next_midnight.tz_convert("UTC") - pd.Timedelta(hours=1))
+    first = target["hour_utc"].min()
+    hours = pd.date_range(first, last, freq="h").as_unit(pd.Timestamp(first).unit)
     frame = pd.DataFrame({"hour_utc": hours})
     local = frame["hour_utc"].dt.tz_convert(KYIV)
     frame["local_time"] = local
@@ -94,13 +101,19 @@ def _weather_columns(frame: pd.DataFrame, weather: pd.DataFrame) -> pd.DataFrame
 
 
 def build_dataset(
-    prices: pd.DataFrame, weather: pd.DataFrame, rates: pd.DataFrame, caps: list[CapRule]
+    prices: pd.DataFrame,
+    weather: pd.DataFrame,
+    rates: pd.DataFrame,
+    caps: list[CapRule],
+    through: date | None = None,
 ) -> pd.DataFrame:
-    """The hourly table for the target zone, with neighbours, weather, rates, calendar and caps."""
+    """The hourly table for the target zone, with neighbours, weather, rates, calendar and caps.
+    With `through`, it runs to the end of that day even where no price is known yet, which is
+    what a forecast for a coming day needs."""
     target = prices[prices["zone"] == TARGET_ZONE]
     if target.empty:
         return pd.DataFrame()
-    frame = _with_rates(_hour_frame(target), rates)
+    frame = _with_rates(_hour_frame(target, through), rates)
     frame = _target_prices(frame, target)
     present = set(prices["zone"])
     frame = _neighbour_prices(frame, prices, [zone for zone in NEIGHBOUR_ZONES if zone in present])

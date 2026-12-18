@@ -22,5 +22,9 @@ class DatasetError(UapfError):
     """The hourly table lacks the hours asked for, or has a column no rule covers."""
 
 
+class ForecastError(UapfError):
+    """A forecast cannot be made: an input it needs is not in the data."""
+
+
 class BacktestError(UapfError):
     """A backtest cannot run as asked, or a model returned something that is not a forecast."""

@@ -13,7 +13,7 @@ The project is built in seven parts:
 | 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | done, run on the validation year |
 | 5 | PyTorch: a benchmark-style network and a sequence model | planned |
 | 6 | Price ranges with measured coverage, an ensemble | done: calibrated ranges; averaging did not pay |
-| 7 | Forecast command, experiment records, client report | experiment records done |
+| 7 | Forecast command, experiment records, client report | records and forecast command done |
 
 ## Data
 
@@ -43,6 +43,7 @@ uv run uapf check
 uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the processed tables
 uv run uapf backtest          # every model over the validation year, scored and saved
 uv run uapf runs              # the saved runs, newest first
+uv run uapf forecast          # the next delivery day: forecast, ranges and chance of the cap
 ```
 
 To get an ENTSO-E token: register on the Transparency Platform, email transparency@entsoe.eu with
@@ -99,6 +100,40 @@ days, the models and their settings, the SHA-256 of the data manifest, the git c
 when tracked files had changed since), the Python, libraries, processor and core count, the time
 it took, and every score. `uv run uapf runs` lists the saved runs, newest first, with the best
 point model and range family of each.
+
+## Forecasting the next day
+
+`uapf forecast` forecasts one delivery day with the chosen models. Before the auction closes, at
+12:00 Kyiv time the day before, bring the data up to date and run it:
+
+```bash
+uv run uapf fetch prices && uv run uapf fetch weather && uv run uapf fetch rates
+uv run uapf build
+uv run uapf forecast                     # the day after the last Ukrainian price
+uv run uapf forecast --day 2025-11-20    # a past day again, as it was known at its close
+```
+
+For each hour it gives the forecast, a 50% and a 90% range and the chance that the hour clears
+at the maximum cap. The forecast is the median of the calibrated ranges, which scored as well as
+`gbm+cap` on the validation year (an MAE of 809.5 against 809.9) and always lies inside its own
+ranges. Part of the replay of 20 November 2025:
+
+```
+forecast for Thursday 20 November 2025; its auction closed on 19 November at 12:00, Kyiv time
+that is past, so this replays the forecast from what was known then
+ranges calibrated on the misses of 28 earlier days; prices in UAH/MWh
+
+time       forecast           50% range           90% range  at the cap  max cap
+03:00           977        784 to 1,841         10 to 4,782         <1%    5,600
+08:00         6,900      6,751 to 6,900      5,966 to 6,900         95%    6,900
+17:00        15,000    14,851 to 15,000    11,085 to 15,000         89%   15,000
+21:00        14,400    14,057 to 15,000     9,482 to 15,000         27%   15,000
+```
+
+The command saves the hours as CSV, with a record of the data, code and models that made them,
+in `data/forecasts/`. When the prices of the day before, the weather forecasts for the day or
+its maximum cap are missing, it names them and the command that fetches them. A replayed day
+gives exactly the numbers the backtest scored for it.
 
 ## Results so far
 
@@ -184,6 +219,7 @@ data/
   manifest.json SHA-256, size, time and request of every file
   packs/        archives made by `uapf pack`
   backtests/    one folder per `uapf backtest` run, and the ledger of runs on the test year
+  forecasts/    one folder per `uapf forecast`: the hours as CSV and the forecast's record
 ```
 
 Every file is written to a temporary name and renamed into place, and `uapf check` compares each
