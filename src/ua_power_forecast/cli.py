@@ -51,7 +51,14 @@ from ua_power_forecast.evaluation import (
     reliability,
     summary,
 )
-from ua_power_forecast.forecast import forecast_day, forecast_lines, save_forecast
+from ua_power_forecast.forecast import (
+    CHOSEN_RANGES,
+    TREES_ONLY,
+    forecast_day,
+    forecast_lines,
+    require_inputs,
+    save_forecast,
+)
 from ua_power_forecast.models import (
     AVERAGED,
     AVERAGED_RANGES,
@@ -245,6 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=_date,
         default=None,
         help="delivery day (default: the day after the last Ukrainian price in the data)",
+    )
+    forecast.add_argument(
+        "--trees-only",
+        action="store_true",
+        help="forecast with the trees alone, without the network, which needs PyTorch",
     )
     _add_run_options(forecast, "the models also forecast")
     report = commands.add_parser(
@@ -621,12 +633,18 @@ def _forecast(args: argparse.Namespace, store: DataStore, services: Services) ->
     day = args.day or last_price_day + timedelta(days=1)
     weather, rates = store.read_table("weather"), store.read_table("rates")
     dataset = build_dataset(prices, weather, rates, load_caps(args.caps), through=day)
+    require_inputs(dataset, day, services.today())
+    if not args.trees_only:
+        try:
+            training_module()  # so that a missing PyTorch stops the command before it starts
+        except ConfigError as error:
+            raise ConfigError(f"{error}, or forecast with `--trees-only`") from None
     forecast = forecast_day(
         dataset,
         day,
+        ranges=TREES_ONLY if args.trees_only else CHOSEN_RANGES,
         jobs=args.jobs,
         calibration_days=args.calibration_days,
-        today=services.today(),
     )
     now = services.now()
     print("\n".join(forecast_lines(forecast, now)))

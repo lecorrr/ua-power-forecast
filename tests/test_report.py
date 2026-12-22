@@ -13,7 +13,7 @@ from ua_power_forecast import cli
 from ua_power_forecast.backtest import RESULT_COLUMNS, save_run
 from ua_power_forecast.contracts import KYIV
 from ua_power_forecast.errors import BacktestError
-from ua_power_forecast.forecast import chosen_quantiles
+from ua_power_forecast.forecast import CHOSEN_FAMILY, chosen_quantiles
 from ua_power_forecast.report import (
     Block,
     Bullets,
@@ -95,7 +95,7 @@ RECORD: dict[str, object] = {
     "calibration_days": 28,
     "scores": {"naive": {"mae": 400.0}},
     "cap_scores": {"cap_gbm": {}},
-    "range_scores": {"gbm+cap+cqr": {}},
+    "range_scores": {CHOSEN_FAMILY: {}},
     "cap_reliability": {
         "cap_gbm": [
             {"low": 0.0, "high": 0.1, "hours": 326, "forecast": 0.05, "observed": 0.03},

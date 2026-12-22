@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from typing import NoReturn
 
 import numpy as np
@@ -16,8 +18,10 @@ from ua_power_forecast.contracts import KYIV
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ForecastError
 from ua_power_forecast.forecast import (
+    CHOSEN_RANGES,
     COLUMNS,
     QUANTILE_COLUMNS,
+    TREES_ONLY,
     DayForecast,
     forecast_day,
     forecast_lines,
@@ -40,7 +44,7 @@ def tables() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
 @pytest.fixture(scope="module")
 def coming(tables: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]) -> DayForecast:
     dataset = with_cap_hits(build_dataset(*tables, load_caps(), through=COMING))
-    return forecast_day(dataset, COMING, calibration_days=2)
+    return forecast_day(dataset, COMING, ranges=TREES_ONLY, calibration_days=2)
 
 
 def test_a_coming_day_is_forecast_hour_by_hour_within_its_caps(coming: DayForecast) -> None:
@@ -57,28 +61,33 @@ def test_a_coming_day_is_forecast_hour_by_hour_within_its_caps(coming: DayForeca
     assert set(coming.models) == {*(f"gbm_q{q:02d}" for q in (5, 25, 50, 75, 95)), "cap_gbm"}
 
 
+@pytest.mark.parametrize(
+    ("ranges", "family"), [(TREES_ONLY, "gbm"), (CHOSEN_RANGES, "gbm+mlp")], ids=["trees", "mean"]
+)
 def test_a_replayed_day_gives_the_backtests_numbers(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, request: pytest.FixtureRequest, ranges: tuple[str, ...], family: str
 ) -> None:
+    if ranges == CHOSEN_RANGES:
+        request.getfixturevalue("training")
     dataset = with_cap_hits(synthetic_hourly(FIRST, LAST))
     store = DataStore(tmp_path / "data")
     store.write_table("hourly", dataset)
     day = date(2025, 2, 5)
     command = [
         "--data-dir", str(store.root), "backtest", "--since", str(day), "--until", str(day),
-        "--models", "gbm_range,cap_gbm", "--calibration-days", "2", "--jobs", "1",
+        "--models", f"{','.join(ranges)},cap_gbm", "--calibration-days", "2", "--jobs", "1",
     ]  # fmt: skip
     assert cli.run(command, services=offline(BEFORE_THE_CLOSE)) == 0
-    capsys.readouterr()
     (folder,) = (store.root / "backtests").iterdir()
     saved = pd.read_parquet(folder / "forecasts.parquet")
     saved = saved.pivot(index="hour_utc", columns="model", values="forecast")
 
-    hours = forecast_day(dataset, day, calibration_days=2).hours.set_index("hour_utc")
+    forecast = forecast_day(dataset, day, ranges=ranges, calibration_days=2)
+    hours = forecast.hours.set_index("hour_utc")
     saved.index = pd.DatetimeIndex(saved.index).as_unit(pd.DatetimeIndex(hours.index).unit)
 
     for column, quantile in QUANTILE_COLUMNS.items():
-        expected = saved[f"gbm_q{round(quantile * 100):02d}+cap+cqr"]
+        expected = saved[f"{family}_q{round(quantile * 100):02d}+cap+cqr"]
         pd.testing.assert_series_equal(hours[column], expected, check_names=False)
     pd.testing.assert_series_equal(hours["p_max_cap"], saved["cap_gbm"], check_names=False)
 
@@ -123,7 +132,7 @@ def test_too_little_history_gives_no_forecast() -> None:
     dataset = synthetic_hourly(date(2025, 1, 1), date(2025, 1, 20))
 
     with pytest.raises(ForecastError, match=r"they need 56 complete days of history"):
-        forecast_day(dataset, date(2025, 1, 20), calibration_days=2)
+        forecast_day(dataset, date(2025, 1, 20), ranges=TREES_ONLY, calibration_days=2)
 
 
 def offline(now: datetime) -> cli.Services:
@@ -159,14 +168,17 @@ def test_the_command_forecasts_the_day_after_the_last_price_and_saves_it(
 ) -> None:
     store = store_with_tables(tmp_path, tables)
 
-    assert forecast(store, BEFORE_THE_CLOSE) == 0
+    assert forecast(store, BEFORE_THE_CLOSE, "--trees-only") == 0
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == (
         "forecast for Tuesday 11 February 2025; its auction closes on 10 February at 12:00, "
         "Kyiv time"
     )
-    assert lines[1] == "ranges calibrated on the misses of 2 earlier days; prices in UAH/MWh"
+    assert lines[1] == (
+        "from the trees alone, with ranges calibrated on the misses of 2 earlier days; prices in "
+        "UAH/MWh"
+    )
     assert lines[3].split()[:2] == ["time", "forecast"]
     assert [line.split()[0] for line in lines[4:28]] == [f"{hour:02d}:00" for hour in range(24)]
     folder = store.root / "forecasts" / "20250210T080000Z-2025-02-11"
@@ -198,6 +210,39 @@ def test_the_evening_two_days_ahead_is_told_when_to_come_back(
     assert "they come with `uapf fetch weather` on 2025-02-10" in message
 
 
+def test_the_command_forecasts_with_the_trees_and_the_network(
+    training: ModuleType,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    tables: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame],
+) -> None:
+    store = store_with_tables(tmp_path, tables)
+
+    assert forecast(store, BEFORE_THE_CLOSE) == 0
+
+    assert "from the trees and the network, with ranges calibrated" in capsys.readouterr().out
+    folder = store.root / "forecasts" / "20250210T080000Z-2025-02-11"
+    record = json.loads((folder / "forecast.json").read_text())
+    trees = {f"gbm_q{level:02d}" for level in (5, 25, 50, 75, 95)}
+    assert set(record["models"]) == {*trees, "mlp_range", "cap_gbm"}
+
+
+def test_without_pytorch_the_command_says_so_and_can_do_without(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tables: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame],
+) -> None:
+    monkeypatch.setitem(sys.modules, "torch", None)
+    store = store_with_tables(tmp_path, tables)
+
+    assert forecast(store, BEFORE_THE_CLOSE) == 1
+
+    error = capsys.readouterr().err
+    assert "run `uv sync --extra neural`" in error
+    assert "`--trees-only`" in error
+
+
 def test_a_past_day_is_replayed_and_says_so(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -205,7 +250,7 @@ def test_a_past_day_is_replayed_and_says_so(
 ) -> None:
     store = store_with_tables(tmp_path, tables)
 
-    assert forecast(store, BEFORE_THE_CLOSE, "--day", "2025-02-05") == 0
+    assert forecast(store, BEFORE_THE_CLOSE, "--day", "2025-02-05", "--trees-only") == 0
 
     lines = capsys.readouterr().out.splitlines()
     assert lines[0] == (
@@ -247,7 +292,7 @@ def hand_made(day: date, hours: int) -> DayForecast:
         forecast_uah=3000.0, low_50_uah=2000.0, high_50_uah=4000.0, low_90_uah=1000.0,
         high_90_uah=5000.0, p_max_cap=0.5, max_cap_uah=15000.0, min_cap_uah=10.0,
     )  # fmt: skip
-    return DayForecast(day, table, [day - timedelta(days=1)])
+    return DayForecast(day, table, [day - timedelta(days=1)], TREES_ONLY)
 
 
 @pytest.mark.parametrize(

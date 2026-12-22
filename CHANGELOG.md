@@ -84,6 +84,11 @@
   `uapf backtest --models all` runs them with the rest; without PyTorch the run stops before it
   starts and says how to install it. The pipeline checks the project with PyTorch and without.
 - When `gbm` and `mlp` both run, the mean of their forecasts is scored too, as `gbm+mlp`.
+- `mlp_range` gives price ranges from the network, trained on the five quantiles at once, and with
+  `gbm_range` the mean of the two families is scored as well, cap-aware and calibrated.
+- `uapf forecast` and `uapf report` use that mean, and the forecast names what it is made from;
+  `uapf forecast --trees-only` does without PyTorch. The report said that inputs were taken at
+  12:00 the day before the auction; the auction itself closes then, the day before delivery.
 - A run record lists the optional libraries that are installed.
 
 ## 0.1.0 - 2026-12-17

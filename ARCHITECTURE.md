@@ -287,8 +287,9 @@ differently two models go wrong, and not only on how good each one is.
 ## Price ranges
 
 `ranges` forecasts five quantiles of each hour's price, 5%, 25%, 50%, 75% and 95%. The 25% and
-75% quantiles make a 50% range, the 5% and 95% a 90% range. A family is chosen by its name and
-runs as one model per quantile (`gbm_q05` to `gbm_q95`), so the backtest needs nothing new.
+75% quantiles make a 50% range, the 5% and 95% a 90% range. A family is chosen by its name and its
+forecasts are saved one per quantile (`gbm_q05` to `gbm_q95`), whether a model gives one of them
+or all five at once.
 
 - **`naive_range`:** the naive forecast plus the quantiles of its errors in the same clock hour
   over the last 56 days; with fewer than 28 errors there is no range. It is the range to beat, as
@@ -296,6 +297,11 @@ runs as one model per quantile (`gbm_q05` to `gbm_q95`), so the backtest needs n
 - **`gbm_range`:** the trees of `gbm`, fitted once per quantile with the quantile (pinball) loss.
   Fitted apart, the quantiles can cross: on the validation year they were out of order in 1,543
   hours. Every step below sorts them.
+- **`mlp_range`:** the network of `mlp`, trained on the five quantiles at once with the pinball
+  loss averaged over them, which takes no longer than training it on the median. For the median
+  alone twice that loss is the absolute error, so one training function serves both.
+- **`gbm+mlp`:** when both of these run, the mean of the two, quantile by quantile, is a family of
+  its own.
 - **Cap-aware quantiles (`+cap`):** kept within the hour's caps, and the τ quantile is set to the
   maximum cap where `cap_gbm` gives the cap a probability of at least 1 − τ: no price clears
   above the cap, so the τ quantile of what can happen is then the cap itself. For the median
@@ -333,14 +339,16 @@ Ukrainian price:
   for each weather variable or the day's maximum cap, it stops and names each gap with the
   command that fills it. Other gaps, such as a missing neighbour price, are left to the models,
   as the backtest leaves them.
-- **The chosen models.** The quantile trees, cap-aware and calibrated (`gbm+cap+cqr`), and the
-  cap classifier. The forecast is their median rather than `gbm+cap`: on the validation year the
-  two scored the same (an MAE of 809.5 against 809.9), but `gbm+cap` fell outside the 50% range
-  in 1.9% of the hours, and a client cannot use a forecast that its own range contradicts.
+- **The chosen models.** The mean of the trees' and the network's quantiles, cap-aware and
+  calibrated (`gbm+mlp+cap+cqr`), and the cap classifier. The forecast is the median of those
+  ranges rather than `gbm+mlp+cap`: on the validation year the two scored the same (an MAE of
+  791.5 against 791.1), but `gbm+mlp+cap` fell outside the 50% range in 0.4% of the hours, and a
+  client cannot use a forecast that its own range contradicts. `--trees-only` forecasts with the
+  trees alone (`gbm+cap+cqr`), which need no PyTorch.
 - **The same steps as the backtest.** The models also forecast the 28 days before the day,
-  each from what was known at its own close, and the calibration uses their misses. A replayed
-  past day therefore gives exactly the backtest's numbers, and a test checks that to the last
-  digit.
+  each from what was known at its own close, and the calibration uses their misses. On the same
+  machine a replayed past day therefore gives exactly the backtest's numbers, and a test checks
+  that to the last digit.
 - **The test year.** A forecast learns from every earlier day, the test year included, as a
   model in service would. It shows no score for those days, so it is not a use of the test year
   and does not go into the ledger.
@@ -357,7 +365,7 @@ without the rest of this document:
 - **What it reports on.** The forecast is what `uapf forecast` gives, the median of the
   calibrated ranges, and the benchmark is `naive`, described in words: the same hour a day
   earlier, or a week earlier for Mondays and weekends. A run qualifies when it scored `naive`,
-  `cap_gbm` and the calibrated ranges.
+  `cap_gbm` and the chosen ranges (`gbm+mlp+cap+cqr`).
 - **Numbers computed, sentences earned.** Every figure comes from the run when the report is
   written. A sentence that reads something into the figures appears only when they bear it out:
   "as often as they claim" only when both ranges are within 2 points of 50% and 90%, "the gain

@@ -92,10 +92,11 @@ classifier gives it at least even odds, since the cap is then the median of what
 Price ranges come from five quantiles of each hour's price, 5%, 25%, 50%, 75% and 95%, which
 make a 50% and a 90% range. `naive_range` adds to the naive forecast the quantiles of its own
 errors in the same clock hour over the last 56 days; `gbm_range` fits the trees once per
-quantile, with the pinball loss. With `cap_gbm` the trees' quantiles are also made cap-aware
-(`gbm+cap`), and every fitted family is also calibrated (`+cqr`): each day, each range is widened
-or narrowed by how far the same ranges missed the price on the 28 days before (conformalized
-quantile regression; `--calibration-days` changes the 28). The fitted families also forecast the
+quantile, with the pinball loss; `mlp_range` trains the network on all five at once; and when
+both run, the mean of the two is a family as well, `gbm+mlp`. With `cap_gbm` the fitted quantiles
+are also made cap-aware (`gbm+cap`), and every fitted family is also calibrated (`+cqr`): each
+day, each range is widened or narrowed by how far the same ranges missed the price on the 28
+days before (conformalized quantile regression; `--calibration-days` changes the 28). The fitted families also forecast the
 28 days before the run's first day, so that day is calibrated too. The ranges get a table of their
 own: how often each range held the price, its width, the Winkler score, and the pinball loss
 over the five quantiles with a Diebold-Mariano test on it against the naive range.
@@ -119,29 +120,31 @@ uv run uapf fetch prices && uv run uapf fetch weather && uv run uapf fetch rates
 uv run uapf build
 uv run uapf forecast                     # the day after the last Ukrainian price
 uv run uapf forecast --day 2025-11-20    # a past day again, as it was known at its close
+uv run uapf forecast --trees-only        # without the network, which needs PyTorch
 ```
 
 For each hour it gives the forecast, a 50% and a 90% range and the chance that the hour clears
-at the maximum cap. The forecast is the median of the calibrated ranges, which scored as well as
-`gbm+cap` on the validation year (an MAE of 809.5 against 809.9) and always lies inside its own
-ranges. Part of the replay of 20 November 2025:
+at the maximum cap. The ranges are the mean of the trees' and the network's, cap-aware and
+calibrated, and the forecast is their median, which scored as well as `gbm+mlp+cap` on the
+validation year (an MAE of 791.5 against 791.1) and always lies inside its own ranges. Part of the
+replay of 20 November 2025:
 
 ```
 forecast for Thursday 20 November 2025; its auction closed on 19 November at 12:00, Kyiv time
 that is past, so this replays the forecast from what was known then
-ranges calibrated on the misses of 28 earlier days; prices in UAH/MWh
+from the trees and the network, with ranges calibrated on the misses of 28 earlier days; prices in UAH/MWh
 
 time       forecast           50% range           90% range  at the cap  max cap
-03:00           977        784 to 1,841         10 to 4,782         <1%    5,600
-08:00         6,900      6,751 to 6,900      5,966 to 6,900         95%    6,900
-17:00        15,000    14,851 to 15,000    11,085 to 15,000         89%   15,000
-21:00        14,400    14,057 to 15,000     9,482 to 15,000         27%   15,000
+03:00         1,072        652 to 2,037         10 to 5,038         <1%    5,600
+08:00         6,900      6,796 to 6,900      6,602 to 6,900         95%    6,900
+17:00        15,000    14,896 to 15,000    12,621 to 15,000         89%   15,000
+21:00        14,482    14,112 to 15,000     9,501 to 15,000         27%   15,000
 ```
 
 The command saves the hours as CSV, with a record of the data, code and models that made them,
 in `data/forecasts/`. When the prices of the day before, the weather forecasts for the day or
-its maximum cap are missing, it names them and the command that fetches them. A replayed day
-gives exactly the numbers the backtest scored for it.
+its maximum cap are missing, it names them and the command that fetches them. On the same
+machine, a replayed day gives exactly the numbers the backtest scored for it.
 
 ## The client report
 

@@ -470,13 +470,14 @@ def _method(facts: Facts) -> list[Block]:
             f"forecasts from Open-Meteo for "
             f"{len(LOCATIONS)} places in Ukraine, the euro rate from the National Bank of "
             "Ukraine, and the price caps from the regulator's decisions. Each day the models "
-            "learn from the year before, using only what was known at 12:00 the day before the "
-            "auction: the latest prices, weather forecasts made two days ahead, the calendar "
-            "and the caps."
+            "learn again from the days before it, using only what was known when the auction "
+            "closed, at 12:00 the day before delivery: the latest prices, weather forecasts made "
+            "two days ahead, the calendar and the caps."
         ),
         Paragraph(
-            "Gradient-boosted trees (LightGBM) forecast five points of each hour's price, the "
-            "middle one being the forecast and the others the ends of the ranges. A separate "
+            "Two models forecast five points of each hour's price, gradient-boosted trees "
+            "(LightGBM) and a small neural network (PyTorch), and their average is used: the "
+            "middle point is the forecast and the others are the ends of the ranges. A separate "
             "model gives the chance of the cap. Each day the ranges are widened or narrowed by "
             f"how far they missed in {calibration}."
         ),

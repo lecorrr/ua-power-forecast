@@ -20,6 +20,7 @@ from ua_power_forecast.backtest import (
     RESULT_COLUMNS,
     TEST,
     VALIDATION,
+    Forecaster,
     Period,
     averaged,
     record_test_use,
@@ -30,6 +31,7 @@ from ua_power_forecast.backtest import (
 from ua_power_forecast.baselines import BASELINES, Naive
 from ua_power_forecast.cutoff import Information
 from ua_power_forecast.errors import BacktestError, StoreError
+from ua_power_forecast.ranges import QUANTILES, NaiveQuantile, quantile_name
 from ua_power_forecast.store import DataStore
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -426,6 +428,43 @@ def test_range_families_are_scored_apart_against_the_naive_range(
         hours = forecasts.loc[forecasts["model"] == top]
         assert len(hours) == 2 * 24
         assert (hours["forecast"] <= hours["cap_max_uah"]).all()
+
+
+def test_the_ranges_of_the_trees_and_the_network_are_also_scored_as_their_mean(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Naive ranges over two histories stand in for both models: this is about the command.
+    for family, days_back in (("gbm", 56), ("mlp", 112)):
+        stand_ins: list[Forecaster] = [
+            NaiveQuantile(quantile_name(family, q), q, window=days_back) for q in QUANTILES
+        ]
+        monkeypatch.setitem(models.RANGE_FAMILIES, f"{family}_range", (family, stand_ins))
+    monkeypatch.setattr(cli, "training_module", lambda: None)
+    store = DataStore(tmp_path / "data")
+    store.write_table(
+        "hourly", with_cap_hits(synthetic_hourly(date(2024, 6, 1), date(2025, 2, 10)))
+    )
+    days = ("--since", "2025-02-03", "--until", "2025-02-04", "--calibration-days", "2")
+
+    assert backtest(store, *days, "--models", "gbm_range,mlp_range,cap_gbm", "--jobs", "1") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith("price ranges"))
+    fitted = ["gbm", "mlp", "gbm+mlp"]
+    families = [
+        "naive",
+        *fitted,
+        *(f"{name}+cap" for name in fitted),
+        *(f"{name}+cqr" for name in fitted),
+        *(f"{name}+cap+cqr" for name in fitted),
+    ]
+    assert [line.split()[0] for line in lines[start + 2 : start + 2 + len(families)]] == families
+    folder = store.root / "backtests" / "20261218T090000Z-custom"
+    forecasts = pd.read_parquet(folder / "forecasts.parquet")
+    wide = forecasts.pivot(index="hour_utc", columns="model", values="forecast")
+    for q in QUANTILES:
+        gbm, mlp, mean = (wide[quantile_name(name, q)] for name in fitted)
+        np.testing.assert_allclose(mean, (gbm + mlp) / 2)
 
 
 def test_the_naive_range_alone_needs_no_warm_up(

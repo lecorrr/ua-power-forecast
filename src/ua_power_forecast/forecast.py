@@ -1,12 +1,14 @@
 """A forecast for one delivery day, made the way `uapf backtest` scores the chosen models.
 
-The chosen models are the quantile trees, made cap-aware and calibrated (`gbm+cap+cqr` in the
-backtest's tables), and the cap classifier. The forecast is the median of the calibrated
-quantiles: on the validation year it scored an MAE of 809.5, as good as the 809.9 of `gbm+cap`,
-and unlike `gbm+cap` it always lies inside its own ranges, which `gbm+cap` missed in 1.9% of
-the hours. Calibrating needs the misses of the days before, so those days are forecast too,
-each from what was known at its own auction close; a replayed past day gives the backtest's
-numbers exactly.
+The chosen models are the quantile trees and the network that aims at the same quantiles. The
+mean of the two is made cap-aware, with the cap classifier's probabilities, and calibrated
+(`gbm+mlp+cap+cqr` in the backtest's tables), and the forecast is the median of those ranges. On
+the validation year it scored an MAE of 791.5, as good as the 791.1 of `gbm+mlp+cap`, and unlike
+that one it always lies inside its own ranges, which `gbm+mlp+cap` missed in 0.4% of the hours.
+The trees alone (TREES_ONLY) do without PyTorch.
+
+Calibrating needs the misses of the days before, so those days are forecast too, each from what
+was known at its own auction close; a replayed past day gives the backtest's numbers exactly.
 
 A forecast learns from every day before its own, the test year included, as a model in service
 would. It shows no score for those days, so it is not a use of the test year.
@@ -15,23 +17,29 @@ would. It shows no score for those days, so it is not a use of the test year.
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 
-from ua_power_forecast.backtest import run_backtest
+from ua_power_forecast.backtest import Forecaster, run_backtest
 from ua_power_forecast.cap_hits import CAP_AWARE_SUFFIX
 from ua_power_forecast.contracts import KYIV
 from ua_power_forecast.cutoff import auction_close
 from ua_power_forecast.errors import ForecastError
 from ua_power_forecast.features import MIN_DAYS
-from ua_power_forecast.models import CAP_CLASSIFIER, CAP_FORECASTERS, RANGE_FAMILIES
+from ua_power_forecast.models import (
+    AVERAGED_RANGES,
+    CAP_CLASSIFIER,
+    CAP_FORECASTERS,
+    RANGE_FAMILIES,
+)
 from ua_power_forecast.ranges import (
     CALIBRATED_SUFFIX,
     CALIBRATION_DAYS,
+    averaged_quantiles,
     calibrated,
     cap_aware_quantiles,
     family_models,
@@ -39,10 +47,18 @@ from ua_power_forecast.ranges import (
 )
 from ua_power_forecast.store import save_folder
 
-RANGE_FAMILY = "gbm_range"
-_BASE = RANGE_FAMILIES[RANGE_FAMILY][0]
+# The range families whose mean is the chosen forecast, and the one that needs no PyTorch.
+CHOSEN_RANGES = AVERAGED_RANGES
+TREES_ONLY = ("gbm_range",)
+
+
+def _base(ranges: Sequence[str]) -> str:
+    """The family these make in the backtest's tables: `gbm`, or `gbm+mlp` for their mean."""
+    return "+".join(RANGE_FAMILIES[name][0] for name in ranges)
+
+
 # The chosen ranges as the backtest's tables name them.
-CHOSEN_FAMILY = f"{_BASE}{CAP_AWARE_SUFFIX}{CALIBRATED_SUFFIX}"
+CHOSEN_FAMILY = f"{_base(CHOSEN_RANGES)}{CAP_AWARE_SUFFIX}{CALIBRATED_SUFFIX}"
 # The weather forecasts every hour of a day has at its close: started two days ahead (cutoff).
 WEATHER_FORECAST_SUFFIX = "__forecast_d2"
 # The forecast's columns from the chosen quantiles, in the order a reader goes through them.
@@ -70,19 +86,25 @@ class DayForecast:
     day: date
     hours: pd.DataFrame
     calibrated_on: list[date]  # the earlier days whose misses calibrated the ranges
+    ranges: tuple[str, ...]  # the range families it is the mean of
 
     @property
     def models(self) -> dict[str, str]:
         """The settings of every model that made it, by name."""
-        chosen = [*RANGE_FAMILIES[RANGE_FAMILY][1], CAP_FORECASTERS[CAP_CLASSIFIER]]
-        return {model.name: repr(model) for model in chosen}
+        return {model.name: repr(model) for model in _models(self.ranges)}
 
 
-def chosen_quantiles() -> dict[float, str]:
-    """The chosen models' names in backtest results, by quantile: gbm_q05+cap+cqr and so on.
-    The forecast is the one for the median."""
+def _models(ranges: Sequence[str]) -> list[Forecaster]:
+    """The models behind a forecast from these range families, the cap classifier included."""
+    quantiles = [model for name in ranges for model in RANGE_FAMILIES[name][1]]
+    return [*quantiles, CAP_FORECASTERS[CAP_CLASSIFIER]]
+
+
+def chosen_quantiles(ranges: Sequence[str] = CHOSEN_RANGES) -> dict[float, str]:
+    """The names in backtest results of the quantiles a forecast is made of: gbm+mlp_q05+cap+cqr
+    and so on. The forecast is the one for the median."""
     suffix = CAP_AWARE_SUFFIX + CALIBRATED_SUFFIX
-    return {q: model + suffix for q, model in family_models(_BASE).items()}
+    return {q: model + suffix for q, model in family_models(_base(ranges)).items()}
 
 
 def missing_inputs(dataset: pd.DataFrame, day: date, today: date | None = None) -> list[str]:
@@ -113,6 +135,13 @@ def missing_inputs(dataset: pd.DataFrame, day: date, today: date | None = None) 
     return missing
 
 
+def require_inputs(dataset: pd.DataFrame, day: date, today: date | None = None) -> None:
+    """An error that names what `missing_inputs` finds, if anything."""
+    missing = missing_inputs(dataset, day, today)
+    if missing:
+        raise ForecastError(f"the forecast for {day} needs " + "; ".join(missing))
+
+
 def _hours_of(results: pd.DataFrame, day: date, chosen: dict[float, str]) -> pd.DataFrame:
     """The day's rows of backtest results as one row per hour with the COLUMNS."""
     rows = results.loc[results["local_date"] == day]
@@ -132,31 +161,34 @@ def forecast_day(
     dataset: pd.DataFrame,
     day: date,
     *,
+    ranges: tuple[str, ...] = CHOSEN_RANGES,
     jobs: int = 1,
     calibration_days: int = CALIBRATION_DAYS,
-    today: date | None = None,
 ) -> DayForecast:
-    """The forecast for delivery day `day` from the hourly table, which must run through it."""
-    missing = missing_inputs(dataset, day, today)
-    if missing:
-        raise ForecastError(f"the forecast for {day} needs " + "; ".join(missing))
+    """The forecast for delivery day `day` from the hourly table, which must run through it: the
+    mean of the range families in `ranges`, made cap-aware and calibrated."""
+    require_inputs(dataset, day)
     earlier = warm_up_days(day, set(dataset["local_date"]), calibration_days)
-    models = [*RANGE_FAMILIES[RANGE_FAMILY][1], CAP_FORECASTERS[CAP_CLASSIFIER]]
-    results = run_backtest(dataset, models, [*earlier, day], jobs=jobs)
-    aware = cap_aware_quantiles(results, _BASE, CAP_CLASSIFIER)
+    results = run_backtest(dataset, _models(ranges), [*earlier, day], jobs=jobs)
+    base = _base(ranges)
+    if len(ranges) > 1:
+        members = [RANGE_FAMILIES[name][0] for name in ranges]
+        mean = averaged_quantiles(results, members, base)
+        results = pd.concat([results, mean], ignore_index=True)
+    aware = cap_aware_quantiles(results, base, CAP_CLASSIFIER)
     results = pd.concat([results, aware], ignore_index=True)
-    aware_family = {q: model + CAP_AWARE_SUFFIX for q, model in family_models(_BASE).items()}
+    aware_family = {q: model + CAP_AWARE_SUFFIX for q, model in family_models(base).items()}
     results = pd.concat(
         [results, calibrated(results, aware_family, calibration_days)], ignore_index=True
     )
-    hours = _hours_of(results, day, chosen_quantiles())
+    hours = _hours_of(results, day, chosen_quantiles(ranges))
     if hours.drop(columns="min_cap_uah").isna().any(axis=None):
         raise ForecastError(
             f"the models gave no forecast for some hours of {day}: they need {MIN_DAYS} "
             f"complete days of history, and the ranges at least {calibration_days / 2:g} "
             "earlier days with prices to calibrate on"
         )
-    return DayForecast(day, hours, earlier)
+    return DayForecast(day, hours, earlier, ranges)
 
 
 def chance_text(probability: float) -> str:
@@ -179,9 +211,10 @@ def forecast_lines(forecast: DayForecast, now: datetime) -> list[str]:
     ]
     if replay:
         lines.append("that is past, so this replays the forecast from what was known then")
+    source = "the trees alone" if forecast.ranges == TREES_ONLY else "the trees and the network"
     lines += [
-        f"ranges calibrated on the misses of {len(forecast.calibrated_on)} earlier days; "
-        "prices in UAH/MWh",
+        f"from {source}, with ranges calibrated on the misses of "
+        f"{len(forecast.calibrated_on)} earlier days; prices in UAH/MWh",
         "",
         f"{'time':<10}{'forecast':>9}{'50% range':>20}{'90% range':>20}"
         f"{'at the cap':>12}{'max cap':>9}",
