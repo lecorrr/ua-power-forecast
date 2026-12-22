@@ -22,6 +22,7 @@ from ua_power_forecast.analysis import find_run, read_run, run_summaries
 from ua_power_forecast.backtest import (
     PERIODS,
     TEST,
+    averaged,
     record_test_use,
     run_backtest,
     save_run,
@@ -52,14 +53,18 @@ from ua_power_forecast.evaluation import (
 )
 from ua_power_forecast.forecast import forecast_day, forecast_lines, save_forecast
 from ua_power_forecast.models import (
+    AVERAGED,
     CAP_BASELINE,
     CAP_CLASSIFIER,
     CAP_FORECASTERS,
+    DEFAULT_MODELS,
     FORECASTERS,
     MODEL_NAMES,
+    NETWORKS,
     RANGE_BASELINE,
     RANGE_FAMILIES,
 )
+from ua_power_forecast.networks import training_module
 from ua_power_forecast.periods import Period
 from ua_power_forecast.ranges import (
     CALIBRATED_SUFFIX,
@@ -126,11 +131,13 @@ def _date(text: str) -> date:
 
 
 def _models(text: str) -> list[str]:
+    if text.strip() == "all":
+        return list(MODEL_NAMES)
     names = [name.strip() for name in text.split(",") if name.strip()]
     unknown = sorted(set(names) - set(MODEL_NAMES))
     if not names or unknown:
         raise argparse.ArgumentTypeError(
-            f"models must come from {','.join(MODEL_NAMES)}; got {text!r}"
+            f"models must be 'all' or come from {','.join(MODEL_NAMES)}; got {text!r}"
         )
     return names
 
@@ -215,13 +222,16 @@ def build_parser() -> argparse.ArgumentParser:
     backtest.add_argument(
         "--models",
         type=_models,
-        default=list(MODEL_NAMES),
+        default=list(DEFAULT_MODELS),
         help=(
-            f"comma-separated models (default {','.join(MODEL_NAMES)}); naive is always run, "
-            f"{CAP_BASELINE} with any other cap model and {RANGE_BASELINE} with any other range "
-            f"family, and with {CAP_CLASSIFIER} each fitted price model and range family is also "
-            f"scored cap-aware, as <name>{CAP_AWARE_SUFFIX}; each fitted range family, cap-aware "
-            f"or not, is also scored calibrated, as <name>{CALIBRATED_SUFFIX}"
+            f"comma-separated models (default {','.join(DEFAULT_MODELS)}), or `all` to add the "
+            f"neural networks {','.join(NETWORKS)}, which need PyTorch (`uv sync --extra "
+            f"neural`). naive is always run, {CAP_BASELINE} with any other cap model and "
+            f"{RANGE_BASELINE} with any other range family. The mean of "
+            f"{' and '.join(AVERAGED)} is also scored when both run, as {'+'.join(AVERAGED)}. "
+            f"With {CAP_CLASSIFIER} each fitted price model and range family is also scored "
+            f"cap-aware, as <name>{CAP_AWARE_SUFFIX}; each fitted range family, cap-aware or not, "
+            f"is also scored calibrated, as <name>{CALIBRATED_SUFFIX}"
         ),
     )
     _add_run_options(backtest, "the fitted range families also forecast")
@@ -386,6 +396,15 @@ def _cap_scores(results: pd.DataFrame, names: list[str]) -> tuple[dict[str, obje
     return record, lines
 
 
+def _with_average(results: pd.DataFrame, names: list[str]) -> tuple[pd.DataFrame, list[str]]:
+    """Results and price-model names with the mean of the AVERAGED models added, when all of
+    them ran."""
+    if not set(AVERAGED) <= set(names):
+        return results, names
+    mean = averaged(results, AVERAGED)
+    return pd.concat([results, mean], ignore_index=True), [*names, mean["model"].iloc[0]]
+
+
 def _with_cap_aware(
     results: pd.DataFrame, names: list[str], cap_names: list[str]
 ) -> tuple[pd.DataFrame, list[str]]:
@@ -514,9 +533,12 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
     window = backtest_window(PERIODS[args.period], args.since, args.until)
     days = window.days()
     names, cap_names, range_names = _selected(args.models)
+    if NETWORKS.keys() & set(names):
+        training_module()  # so that a missing PyTorch stops the run before it starts
     models = [FORECASTERS[name] for name in names] + [CAP_FORECASTERS[name] for name in cap_names]
     models += [model for name in range_names for model in RANGE_FAMILIES[name][1]]
     results = run_backtest(dataset, models, days, jobs=args.jobs)
+    results, names = _with_average(results, names)
     results, names = _with_cap_aware(results, names, cap_names)
     table = summary(results, names, baseline="naive")
     p_values = (

@@ -20,6 +20,10 @@ dependencies = [
     "matplotlib>=3.10",
 ]
 
+[project.optional-dependencies]
+# PyTorch for the neural networks; about 3 GB on Linux, where PyPI's build brings CUDA along.
+neural = ["torch>=2.16"]
+
 [project.scripts]
 uapf = "ua_power_forecast.cli:main"
 
@@ -68,6 +72,17 @@ files = ["src", "tests"]
 module = ["entsoe", "entsoe.*", "holidays", "holidays.*", "sklearn.*", "threadpoolctl"]
 ignore_missing_imports = true
 follow_untyped_imports = true
+
+[[tool.mypy.overrides]]
+# PyTorch is an optional extra: without it these imports have no types.
+module = ["torch", "torch.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# So that this module passes with PyTorch installed and without.
+module = "ua_power_forecast.training"
+disallow_subclassing_any = false
+warn_return_any = false
 
 [tool.pytest.ini_options]
 # Plugins are named here rather than discovered: a sourced ROS 2 workspace puts its own pytest

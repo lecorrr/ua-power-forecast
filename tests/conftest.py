@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import os
 from datetime import date
 from pathlib import Path
+from types import ModuleType
 
 import pandas as pd
 import pytest
 from helpers import FIXED_NOW, SleepLog, synthetic_hourly, with_cap_hits
 
+from ua_power_forecast.errors import ConfigError
+from ua_power_forecast.networks import training_module
 from ua_power_forecast.store import DataStore
 
 
@@ -18,6 +22,18 @@ def store(tmp_path: Path) -> DataStore:
 @pytest.fixture
 def sleep() -> SleepLog:
     return SleepLog()
+
+
+@pytest.fixture
+def training() -> ModuleType:
+    """The module that needs PyTorch, an optional library: without it the test is skipped, or
+    fails where UAPF_EXPECT_PYTORCH says that it is installed, as one job of the pipeline does."""
+    try:
+        return training_module()
+    except ConfigError as error:
+        if os.environ.get("UAPF_EXPECT_PYTORCH"):
+            pytest.fail(str(error))
+        pytest.skip(str(error))
 
 
 # Shared across tests and built once: copy before changing them.

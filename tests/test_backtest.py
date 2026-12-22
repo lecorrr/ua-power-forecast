@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import ModuleType
 from typing import NoReturn
 
 import numpy as np
@@ -12,19 +14,20 @@ import pandas as pd
 import pytest
 from helpers import synthetic_hourly, with_cap_hits
 
-from ua_power_forecast import cli
+from ua_power_forecast import cli, models
 from ua_power_forecast.backtest import (
     PERIODS,
     RESULT_COLUMNS,
     TEST,
     VALIDATION,
     Period,
+    averaged,
     record_test_use,
     run_backtest,
     save_run,
     window,
 )
-from ua_power_forecast.baselines import BASELINES
+from ua_power_forecast.baselines import BASELINES, Naive
 from ua_power_forecast.cutoff import Information
 from ua_power_forecast.errors import BacktestError, StoreError
 from ua_power_forecast.store import DataStore
@@ -116,6 +119,30 @@ def test_a_window_is_the_period_itself_or_custom_days() -> None:
     )
     with pytest.raises(BacktestError, match="end on 2024-12-01, before it starts on 2025-01-01"):
         window(VALIDATION, date(2025, 1, 1), date(2024, 12, 1))
+
+
+def test_the_average_of_models_is_their_mean_hour_by_hour(spring: pd.DataFrame) -> None:
+    results = run_backtest(spring, list(BASELINES.values()), [date(2026, 3, 29)])  # 23 hours
+    results.loc[(results["model"] == "naive_d7") & (results["hour_index"] == 5), "forecast"] = (
+        np.nan
+    )
+
+    mean = averaged(results, ("naive_d1", "naive_d7"))
+
+    by_model = {name: rows.reset_index(drop=True) for name, rows in results.groupby("model")}
+    assert list(mean.columns) == list(RESULT_COLUMNS)
+    assert set(mean["model"]) == {"naive_d1+naive_d7"}
+    expected = (by_model["naive_d1"]["forecast"] + by_model["naive_d7"]["forecast"]) / 2
+    np.testing.assert_allclose(mean["forecast"], expected)
+    assert list(np.flatnonzero(mean["forecast"].isna())) == [5]
+    np.testing.assert_array_equal(mean["actual"], by_model["naive"]["actual"])
+
+
+def test_an_average_of_a_model_that_did_not_run_is_refused(spring: pd.DataFrame) -> None:
+    results = run_backtest(spring, [BASELINES["naive"]], [date(2026, 3, 28)])
+
+    with pytest.raises(BacktestError, match="no forecasts from mlp in these results"):
+        averaged(results, ("naive", "mlp"))
 
 
 def test_a_run_is_saved_whole_or_not_at_all(tmp_path: Path, spring: pd.DataFrame) -> None:
@@ -218,8 +245,8 @@ def test_an_unknown_model_is_refused_with_the_known_ones(
     with pytest.raises(SystemExit):
         backtest(DataStore(tmp_path / "data"), "--models", "naive,arima")
     assert (
-        "models must come from naive,naive_d1,naive_d7,lear,gbm,gbm_level,cap_base_rate,cap_gbm,"
-        "naive_range,gbm_range" in capsys.readouterr().err
+        "models must be 'all' or come from naive,naive_d1,naive_d7,lear,gbm,gbm_level,dnn,mlp,"
+        "gru,cap_base_rate,cap_gbm,naive_range,gbm_range" in capsys.readouterr().err
     )
 
 
@@ -289,6 +316,69 @@ def test_with_the_classifier_the_fitted_models_are_scored_cap_aware_as_well(
     aware = forecasts.loc[forecasts["model"] == "gbm+cap"]
     assert len(aware) == 3 * 24
     assert (aware["forecast"] <= aware["cap_max_uah"]).all()
+
+
+def test_the_trees_and_the_network_are_also_scored_as_their_mean(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Naive forecasts under the two models' names: this is about the command, not the models.
+    for name, stand_in in (("gbm", "naive_d1"), ("mlp", "naive_d7")):
+        monkeypatch.setitem(models.FORECASTERS, name, Naive(name, BASELINES[stand_in].weekly_on))
+    monkeypatch.setattr(cli, "training_module", lambda: None)
+    store = DataStore(tmp_path / "data")
+    store.write_table(
+        "hourly", with_cap_hits(synthetic_hourly(date(2024, 2, 1), date(2025, 2, 10)))
+    )
+    days = ("--since", "2025-02-03", "--until", "2025-02-04", "--jobs", "1")
+
+    assert backtest(store, *days, "--models", "gbm,mlp,cap_gbm") == 0
+
+    names = ["naive", "gbm", "mlp", "gbm+mlp", "gbm+cap", "mlp+cap", "gbm+mlp+cap"]
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in lines[2:9]] == names
+    record = json.loads(
+        (store.root / "backtests" / "20261218T090000Z-custom" / "run.json").read_text()
+    )
+    assert record["models"] == [*names, "cap_base_rate", "cap_gbm"]
+    assert set(record["settings"]) == {"naive", "gbm", "mlp", "cap_base_rate", "cap_gbm"}
+
+
+def test_without_pytorch_a_run_with_a_network_stops_before_it_starts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(sys.modules, "torch", None)
+    store = store_with_hourly(tmp_path, date(2024, 11, 1), date(2024, 12, 20))
+
+    assert backtest(store, "--since", "2024-12-02", "--models", "lear,mlp") == 1
+
+    assert "need PyTorch, which is optional: run `uv sync --extra neural`" in (
+        capsys.readouterr().err
+    )
+    assert not (store.root / "backtests").exists()
+
+
+def test_the_networks_run_only_when_asked_for() -> None:
+    parser = cli.build_parser()
+
+    assert not models.NETWORKS.keys() & set(parser.parse_args(["backtest"]).models)
+    assert parser.parse_args(["backtest", "--models", "all"]).models == list(models.MODEL_NAMES)
+
+
+def test_the_networks_run_from_the_command_as_they_are_shipped(
+    training: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = store_with_hourly(tmp_path, date(2024, 2, 1), date(2025, 2, 10))
+    day = ("--since", "2025-02-03", "--until", "2025-02-03", "--jobs", "1")
+
+    assert backtest(store, *day, "--models", "dnn,mlp,gru") == 0
+
+    lines = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in lines[2:6]] == ["naive", "dnn", "mlp", "gru"]
+    record = json.loads(
+        (store.root / "backtests" / "20261218T090000Z-custom" / "run.json").read_text()
+    )
+    assert record["settings"]["gru"].startswith("HourNetwork(name='gru', recurrent=48, ")
+    assert all(record["scores"][name]["hours"] == 24 for name in ("dnn", "mlp", "gru"))
 
 
 def test_range_families_are_scored_apart_against_the_naive_range(

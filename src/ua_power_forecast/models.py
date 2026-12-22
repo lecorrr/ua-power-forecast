@@ -12,14 +12,25 @@ from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cap_hits import CapBaseRate, CapGbm
 from ua_power_forecast.gbm import Gbm
 from ua_power_forecast.lear import Lear
+from ua_power_forecast.networks import DayNetwork, HourNetwork, Plan
 from ua_power_forecast.ranges import QUANTILES, NaiveQuantile, quantile_name
 
+# These need PyTorch, which is optional, and take longer than all the others together, so a
+# backtest runs them only when it is asked to.
+NETWORKS: dict[str, Forecaster] = {
+    "dnn": DayNetwork(),
+    "mlp": HourNetwork(),
+    "gru": HourNetwork(name="gru", recurrent=48, hidden=(48,), plan=Plan(passes=15)),
+}
 FORECASTERS: dict[str, Forecaster] = {
     **BASELINES,
     "lear": Lear(),
     "gbm": Gbm(),
     "gbm_level": Gbm(name="gbm_level", target="level"),
+    **NETWORKS,
 }
+# A run with all of these also scores the mean of their forecasts, as one more price model.
+AVERAGED = ("gbm", "mlp")
 # Probabilities that an hour clears at the maximum cap, scored apart from the price forecasts.
 CAP_BASELINE = "cap_base_rate"
 CAP_CLASSIFIER = "cap_gbm"  # whose probabilities make the fitted price models cap-aware
@@ -35,3 +46,4 @@ RANGE_FAMILIES: dict[str, tuple[str, list[Forecaster]]] = {
     ),
 }
 MODEL_NAMES = (*FORECASTERS, *CAP_FORECASTERS, *RANGE_FAMILIES)
+DEFAULT_MODELS = tuple(name for name in MODEL_NAMES if name not in NETWORKS)

@@ -78,6 +78,13 @@
 - `uapf check` names every missing stretch of hours, not only the first three hours, so a second
   missing day shows. `uapf forecast`, asked for a day whose weather forecasts are not out yet,
   says on which day they come. The package builds without a warning on uv up to 0.14.
+- Part 5: three neural networks trained with PyTorch, an optional extra (`uv sync --extra
+  neural`). `dnn` has the shape of the field's benchmark network, `mlp` forecasts one hour at a
+  time with one network for all the hours, and `gru` adds a recurrent layer over the day.
+  `uapf backtest --models all` runs them with the rest; without PyTorch the run stops before it
+  starts and says how to install it. The pipeline checks the project with PyTorch and without.
+- When `gbm` and `mlp` both run, the mean of their forecasts is scored too, as `gbm+mlp`.
+- A run record lists the optional libraries that are installed.
 
 ## 0.1.0 - 2026-12-17
 

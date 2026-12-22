@@ -34,14 +34,14 @@ Python 3.13 and [uv](https://docs.astral.sh/uv/). LightGBM needs the system's Op
 libgomp on Linux, which comes with GCC, or `brew install libomp` on macOS.
 
 ```bash
-uv sync --locked
+uv sync --locked              # add --extra neural for the neural networks: PyTorch, about 3 GB
 uv run uapf fetch weather
 uv run uapf fetch rates
 uv run uapf fetch prices      # asks for the ENTSO-E token without showing it
 uv run uapf build
 uv run uapf check
 uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the processed tables
-uv run uapf backtest          # every model over the validation year, scored and saved
+uv run uapf backtest          # the models over the validation year, scored and saved
 uv run uapf runs              # the saved runs, newest first
 uv run uapf forecast          # the next delivery day: forecast, ranges and chance of the cap
 uv run uapf report            # the client report from the newest validation run
@@ -63,7 +63,8 @@ time the day before. Models are compared on the validation year; the test year a
 the final word, and every run that touches it is recorded:
 
 ```bash
-uv run uapf backtest                                  # validation year, every model
+uv run uapf backtest                                  # validation year, all but the networks
+uv run uapf backtest --models all                     # with the networks, which take longer
 uv run uapf backtest --since 2025-03-01 --until 2025-03-31 --models naive,naive_d7
 uv run uapf backtest --period test                    # recorded in the test ledger
 ```
@@ -74,13 +75,19 @@ itself (`gbm_level`). LEAR and the trees are fitted again every day, and `Gbm.ex
 forecast into the contribution of each input (SHAP). The days are split across processes, one
 per CPU core unless `--jobs` says otherwise.
 
+Three neural networks, trained again every day with PyTorch, join them on request. `dnn` has the
+shape of the field's benchmark network, the whole day in and its 24 prices out; `mlp` forecasts
+one hour at a time, one network for all the hours; and `gru` adds a recurrent layer that reads
+the hours of the day in order. They need `uv sync --extra neural` and no GPU. When `gbm` and
+`mlp` both run, the mean of their forecasts is scored as well, as `gbm+mlp`.
+
 Hours that clear at the maximum price cap are forecast apart, as probabilities: `cap_base_rate`
 is the share of the last 28 days on which the hour did, and `cap_gbm` a LightGBM classifier. They
 get their own table, with the Brier score, log loss, the Brier skill score against the base rate
 and a Diebold-Mariano test on the Brier score; the run record also keeps a reliability table.
-When `cap_gbm` runs, LEAR and the trees are also scored cap-aware (`lear+cap` and so on): kept
-within the hour's caps, and set to the maximum cap where the classifier gives it at least even
-odds, since the cap is then the median of what can happen.
+When `cap_gbm` runs, LEAR, the trees, the networks and their average are also scored cap-aware
+(`lear+cap` and so on): kept within the hour's caps, and set to the maximum cap where the
+classifier gives it at least even odds, since the cap is then the median of what can happen.
 
 Price ranges come from five quantiles of each hour's price, 5%, 25%, 50%, 75% and 95%, which
 make a 50% and a 90% range. `naive_range` adds to the naive forecast the quantiles of its own
@@ -210,14 +217,14 @@ the details.
 ## Notebooks
 
 `notebooks/` holds the exploration, saved with its outputs so it reads on GitHub. To run it
-on your own data, after `uv run uapf backtest`:
+on your own data, after `uv run uapf backtest --models all`:
 
 ```bash
 uv run --group notebooks jupyter lab notebooks/   # open and explore
 make notebooks                                    # or run every notebook again in place
 ```
 
-The `notebooks` dependency group (JupyterLab, matplotlib) is only installed by those commands.
+The `notebooks` dependency group (JupyterLab) is only installed by those commands.
 The charts and tables are figures computed from the data, not the data itself.
 
 ## The data folder
@@ -242,6 +249,9 @@ file with its manifest entry, so a file cut short by a power failure is reported
 ```bash
 make check    # ruff format and lint, mypy --strict, pytest with branch coverage
 ```
+
+It passes with PyTorch and without: without it, the tests that train a network are skipped. The
+pipeline runs both, and there a missing PyTorch fails the job that should have it.
 
 pytest loads only the plugins named in `pyproject.toml`, so a ROS 2 workspace sourced in the same
 shell, which puts its own pytest plugins on `PYTHONPATH`, does not change the run.

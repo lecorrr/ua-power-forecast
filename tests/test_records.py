@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 from typing import NoReturn
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -110,11 +111,17 @@ def test_a_git_that_hangs_or_fails_to_start_claims_nothing(
     assert records.code_version(checkout) == {"git_commit": None, "git_dirty": None}
 
 
-def test_optional_dependencies_are_not_listed(monkeypatch: pytest.MonkeyPatch) -> None:
-    requirements = ["numpy>=2.3", "jupyterlab>=4.4; extra == 'notebooks'"]
+def test_an_optional_library_is_listed_when_it_is_installed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requirements = [
+        "numpy>=2.3",
+        "pytest>=9.2; extra == 'installed'",
+        "no-such-library>=1; extra == 'absent'",
+    ]
     monkeypatch.setattr("importlib.metadata.requires", lambda _: requirements)
 
-    assert list(records.library_versions()) == ["numpy"]
+    assert records.library_versions() == {"numpy": np.__version__, "pytest": pytest.__version__}
 
 
 def test_a_cpuinfo_without_a_model_name_falls_back_to_the_platform(

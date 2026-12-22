@@ -14,8 +14,18 @@ concurrency:
 
 jobs:
   check:
+    # PyTorch is optional, so everything must pass without it as well as with it.
+    name: check ${{ matrix.pytorch }} PyTorch
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pytorch: without
+            extras: ""
+          - pytorch: with
+            extras: --extra neural
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,5 +33,8 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.13"
-      - run: uv sync --locked
+      - run: uv sync --locked ${{ matrix.extras }}
       - run: make check
+        env:
+          # Set where PyTorch is installed: the tests that need it then fail rather than skip.
+          UAPF_EXPECT_PYTORCH: ${{ matrix.extras && 'yes' || '' }}

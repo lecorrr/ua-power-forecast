@@ -17,17 +17,19 @@
 | `checks` | Findings about files and tables | `contracts`, `store` |
 | `dataset` | The hourly table that notebooks and models start from, through a coming day if asked | `caps`, `days`, `contracts` |
 | `cutoff` | What a forecast for a delivery day may know when its auction closes | `contracts`, `dataset`, `errors` |
-| `features` | Day-by-hour matrices, with the one rule for the clock changes; naming a missing input | `errors` |
+| `features` | Day-by-hour matrices, with the one rule for the clock changes; the scaling of LEAR and the networks; naming a missing input | `errors` |
 | `baselines` | Naive forecasts: an earlier day's prices, clock hour by clock hour | `cutoff`, `features` |
 | `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features` |
 | `gbm` | Gradient-boosted trees (LightGBM) for all 24 hours at once, and SHAP explanations of their forecasts | `cutoff`, `features`, `errors` |
-| `cap_hits` | Hours at the maximum cap: the event, a base rate, a LightGBM classifier, and cap-aware price forecasts | `cutoff`, `errors`, `evaluation`, `features`, `gbm` |
-| `ranges` | Price ranges from five quantiles of each hour's price: the naive range, cap-aware quantiles, calibration | `baselines`, `cap_hits`, `cutoff`, `errors`, `features` |
+| `cap_hits` | Hours at the maximum cap: the event, a base rate, a LightGBM classifier, and cap-aware price forecasts | `cutoff`, `evaluation`, `features`, `gbm` |
+| `networks` | The neural networks as models: their inputs, their target and their settings, without PyTorch | `cap_hits`, `cutoff`, `errors`, `features`, `lear`, `training` |
+| `training` | The networks' layers and how they are trained; the only module that imports PyTorch | `errors` |
+| `ranges` | Price ranges from five quantiles of each hour's price: the naive range, cap-aware quantiles, calibration | `baselines`, `cap_hits`, `cutoff`, `evaluation`, `features` |
 | `records` | What a run was made with: the git commit, the Python, the libraries and the machine | |
 | `analysis` | Finding and listing saved runs, breakdowns of them by month, hour and the cap, and SHAP summaries, for the notebooks | `cap_hits`, `cutoff`, `errors`, `evaluation`, `gbm` |
 | `evaluation` | MAE, RMSE, sMAPE and rMAE on common hours; Brier score, log loss and reliability of probabilities; coverage, width, Winkler score and pinball loss of ranges; the Diebold-Mariano test | `errors` |
-| `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors`, `store` |
-| `models` | Every model the commands can run, by the name the command line uses | `backtest`, `baselines`, `cap_hits`, `gbm`, `lear`, `ranges` |
+| `backtest` | The validation and test years, the day-by-day loop in one or more processes, the mean of several models, saved runs, the test ledger | `cutoff`, `errors`, `evaluation`, `store` |
+| `models` | Every model the commands can run, by the name the command line uses | `backtest`, `baselines`, `cap_hits`, `gbm`, `lear`, `networks`, `ranges` |
 | `forecast` | One delivery day with the chosen models: the inputs it needs, the forecast, its text and files | `backtest`, `cap_hits`, `cutoff`, `errors`, `features`, `models`, `ranges`, `store` |
 | `report` | The client report from a saved run: its figures, its text, Markdown and HTML | `cap_hits`, `charts`, `contracts`, `errors`, `evaluation`, `forecast`, `models`, `store` |
 | `charts` | The client report's charts as PNG files | `contracts` |
@@ -236,7 +238,51 @@ which Ukrainian evening peaks often do.
   with the lowest expected absolute error; one half is where that starts, not a tuned value.
 
 It works on backtest results after the fact, with nothing refitted, and the scores count the
-cap-aware versions like any other model (`lear+cap`, `gbm+cap`, `gbm_level+cap`).
+cap-aware versions like any other model (`lear+cap`, `gbm+cap`, `mlp+cap` and so on).
+
+## Neural networks
+
+`networks` has three, trained with PyTorch. PyTorch is an optional extra (`uv sync --extra
+neural`), because PyPI's build for Linux brings CUDA along, about 3 GB in all. Only `training`
+imports it; everything else works without it, and the pipeline runs every check both ways.
+
+- **`dnn`** has the shape of the benchmark network of Lago et al. (2021): LEAR's 223 inputs go in
+  at once, through layers of 256 and 128 units, and the day's 24 prices come out.
+- **`mlp`** forecasts one hour at a time, through two layers of 64 units. One network serves all 24
+  hours, so every day teaches it 24 times. Its 28 inputs are those of `cap_gbm`, with the hour as
+  a place on the clock (the sine and cosine of its angle, and of twice its angle, so that 23:00
+  and 00:00 are neighbours) and the weekday as seven flags.
+- **`gru`** puts a recurrent layer before that: a GRU with 48 units each way reads the hours of the
+  day in order, forwards and backwards, so each hour is forecast with the others in view.
+- **Target:** the change from the price at the same hour the day before, as for `gbm`, divided by
+  its typical size (the scaled MAD of the changes) and passed through asinh. asinh keeps the
+  order of values, so training on the absolute error still aims at the median of the price.
+- **Inputs:** scaled as LEAR's are, by the median, the MAD and asinh; in `mlp` and `gru`
+  everything in UAH shares one scale, so that a price can be compared with its cap. A missing
+  input counts as its median, and an hour whose price the day before is missing gets no forecast.
+- **Training:** every day, on all the days before it, up to three years, where the trees use one.
+  AdamW on the absolute error, with a learning rate that rises and falls once; 30 passes over the
+  days for `mlp`, 15 for `gru` and 40 for `dnn`, 10% dropout. The forecast is the mean of three
+  networks that start from different weights.
+- **Bound:** a network forecasts no change beyond the largest it learned from, in either direction.
+  Trees cannot; a network can, when ordinary inputs combine in a way it has not seen, and
+  undoing the asinh then turns a little too far into a lot. Without the bound, `dnn` forecast
+  111,285 UAH/MWh for an hour of 27 October 2025, the Monday after the clocks went back, whose
+  cap was 15,000.
+- **The same forecast every time, on one processor:** one thread, and seeds that leave the
+  caller's random numbers alone; a test checks that two processes train the same networks.
+  PyTorch picks its kernels to suit the processor, so another kind gives slightly different
+  networks: with this one held to the instructions of an older generation, the forecasts moved
+  by 1 to 2 UAH/MWh an hour on average, and by 33 at most, over four days.
+- **Size:** `mlp` has 6,081 weights, `gru` 28,513 and `dnn` 93,336. Networks this small are trained
+  on the processor, spread over the backtest's processes like every other model; a GPU is
+  neither needed nor used.
+
+**The average.** When a run has both `gbm` and `mlp`, `backtest.averaged` adds the mean of their
+forecasts, `gbm+mlp`, as one more price model, made cap-aware like the others. The mean of two
+forecasts beats them only in the hours where one misses above the price and the other below,
+and by the smaller of the two misses. What an average is worth therefore depends on how
+differently two models go wrong, and not only on how good each one is.
 
 ## Price ranges
 

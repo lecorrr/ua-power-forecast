@@ -23,7 +23,7 @@ data:
 	uv run uapf check
 
 # Runs every notebook again on your data and saves it with its outputs. Needs the data folder
-# and a saved validation run (`uv run uapf backtest`).
+# and a saved validation run with every model (`uv run uapf backtest --models all`).
 notebooks:
 	uv run --group notebooks jupyter nbconvert --to notebook --execute --inplace \
 		--ExecutePreprocessor.timeout=1800 --ExecutePreprocessor.record_timing=False \

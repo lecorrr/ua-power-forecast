@@ -9,6 +9,7 @@ mean of its neighbours. A value that is missing from the data stays missing.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,18 +32,21 @@ def require_window(days: int) -> None:
 @dataclass(frozen=True)
 class InvariantScaler:
     """Median and MAD scaling followed by asinh, column by column: the LEAR paper's "invariant"
-    transformation. Missing values are left out of the scales and stay missing."""
+    transformation. Missing values are left out of the scales and stay missing, and so does a
+    column without a single value."""
 
     median: np.ndarray
     scale: np.ndarray
 
     @classmethod
     def fit(cls, values: np.ndarray) -> InvariantScaler:
-        median = np.nanmedian(values, axis=0)
-        mad = MAD_TO_SD * np.nanmedian(np.abs(values - median), axis=0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # numpy on a column without values
+            median = np.nanmedian(values, axis=0)
+            mad = MAD_TO_SD * np.nanmedian(np.abs(values - median), axis=0)
+            std = np.nanstd(values, axis=0)
         # Half or more equal values give a MAD of zero, as a cap that changed once in the window
         # does: the standard deviation stands in, and a constant column keeps a scale of one.
-        std = np.nanstd(values, axis=0)
         return cls(median=median, scale=np.where(mad > 0, mad, np.where(std > 0, std, 1.0)))
 
     def transform(self, values: np.ndarray) -> np.ndarray:

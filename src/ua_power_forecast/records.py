@@ -7,6 +7,7 @@ duration say how long a run takes where, which is what decides `--jobs`.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.metadata
 import os
 import platform
@@ -54,13 +55,13 @@ def code_version(root: Path = ROOT) -> dict[str, object]:
 
 
 def library_versions(package: str = PACKAGE) -> dict[str, str]:
-    """The installed version of every library `package` depends on, by name."""
+    """The installed version of every library `package` depends on, by name; an optional one,
+    such as PyTorch, only when it is installed."""
     versions = {}
     for requirement in importlib.metadata.requires(package) or []:
-        name = re.match(r"[A-Za-z0-9._-]+", requirement)
-        if name is None or "extra ==" in requirement:
-            continue
-        versions[name.group(0)] = importlib.metadata.version(name.group(0))
+        name = re.split(r"[^A-Za-z0-9._-]", requirement, maxsplit=1)[0]
+        with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+            versions[name] = importlib.metadata.version(name)
     return dict(sorted(versions.items()))
 
 
