@@ -33,6 +33,7 @@ class Finding:
 
 
 def _examples(values: pd.Index | pd.Series) -> str:
+    """The first few values, and how many more there are."""
     shown = ", ".join(str(value) for value in list(values)[:SHOWN])
     return shown + (f" and {len(values) - SHOWN} more" if len(values) > SHOWN else "")
 
@@ -73,9 +74,8 @@ def check_prices(prices: pd.DataFrame) -> list[Finding]:
                 Finding(
                     "warning",
                     area,
-                    f"{len(missing)} hours missing between "
-                    f"{frame['hour_utc'].min():%Y-%m-%d} and {frame['hour_utc'].max():%Y-%m-%d}: "
-                    f"{_examples(missing)}",
+                    f"hours missing between {frame['hour_utc'].min():%Y-%m-%d} and "
+                    f"{frame['hour_utc'].max():%Y-%m-%d}: {_describe_gaps(missing)}",
                 )
             )
         incomplete = frame["points"] < frame["expected_points"]
@@ -115,9 +115,10 @@ def _run_text(first: pd.Timestamp, last: pd.Timestamp, size: int) -> str:
 
 
 def _describe_gaps(hours: pd.DatetimeIndex) -> str:
+    """How many hours are missing in how many gaps, and the longest gaps, first hour to last."""
     runs = _hour_runs(hours)
-    longest = "; ".join(_run_text(*run) for run in runs[:SHOWN])
-    return f"{len(hours)} hours in {len(runs)} gaps, longest {longest} UTC"
+    lead = "1 gap," if len(runs) == 1 else f"{len(hours)} hours in {len(runs)} gaps, longest"
+    return f"{lead} {'; '.join(_run_text(*run) for run in runs[:SHOWN])} UTC"
 
 
 def _empty_values(weather: pd.DataFrame) -> list[Finding]:
@@ -160,9 +161,7 @@ def check_weather(weather: pd.DataFrame) -> list[Finding]:
         area = f"weather {location} {kind} {variable}"
         missing = _missing_hours(frame["time_utc"])
         if len(missing):
-            findings.append(
-                Finding("warning", area, f"{len(missing)} hours missing: {_examples(missing)}")
-            )
+            findings.append(Finding("warning", area, f"hours missing: {_describe_gaps(missing)}"))
         values = frame["value"]
         low, high = WEATHER_LIMITS.get(str(variable), (-np.inf, np.inf))
         outside = values[(values < low) | (values > high)]

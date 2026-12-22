@@ -75,6 +75,9 @@
   the run and every sentence that interprets one appears only when the run bears it out.
   `docs/client-report` holds the report on the validation year, written by `make
   report-example`. matplotlib moved from the notebooks group to the main dependencies.
+- `uapf check` names every missing stretch of hours, not only the first three hours, so a second
+  missing day shows. `uapf forecast`, asked for a day whose weather forecasts are not out yet,
+  says on which day they come. The package builds without a warning on uv up to 0.14.
 
 ## 0.1.0 - 2026-12-17
 

@@ -103,6 +103,12 @@ def test_missing_inputs_are_named_with_how_to_get_them(
         f"the weather forecasts for 2025-02-11 ({', '.join(WEATHER)}) "
         "(`uapf fetch weather`, then `uapf build`)"
     ]
+    # Asked for before the day before, the forecasts are not out yet, whatever was fetched.
+    assert missing_inputs(no_weather, COMING, today=date(2025, 2, 9)) == [
+        f"the weather forecasts for 2025-02-11 ({', '.join(WEATHER)}): they come with "
+        "`uapf fetch weather` on 2025-02-10, before the auction closes at 12:00 Kyiv time"
+    ]
+    assert missing_inputs(no_weather, COMING, today=LAST) == missing_inputs(no_weather, COMING)
     assert missing_inputs(no_cap, COMING) == [
         "the maximum price cap of 2025-02-11 (a rule in the caps table, or `--caps`)"
     ]
@@ -177,6 +183,19 @@ def test_the_command_forecasts_the_day_after_the_last_price_and_saves_it(
     assert record["calibrated_on"] == ["2025-02-09", "2025-02-10"]
     assert record["code"] == PROVENANCE["code"]
     assert record["duration_s"] >= 0
+
+
+def test_the_evening_two_days_ahead_is_told_when_to_come_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Prices are known through 10 February and so is the weather: all there is on the 9th.
+    store = store_with_tables(tmp_path, synthetic_tables(FIRST, LAST))
+
+    assert forecast(store, datetime(2025, 2, 9, 15, 0, tzinfo=UTC)) == 1
+
+    message = capsys.readouterr().err
+    assert "the forecast for 2025-02-11 needs the weather forecasts for 2025-02-11" in message
+    assert "they come with `uapf fetch weather` on 2025-02-10" in message
 
 
 def test_a_past_day_is_replayed_and_says_so(

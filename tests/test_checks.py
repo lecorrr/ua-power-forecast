@@ -50,7 +50,7 @@ def test_price_problems_are_named() -> None:
     assert levels(findings) == [
         ("error", "duplicate hours"),
         ("error", "1 prices are not numbers"),
-        ("warning", "1 hours missing between 2026-03-29 and 2026-03-29"),
+        ("warning", "hours missing between 2026-03-29 and 2026-03-29"),
         ("warning", "1 hours average fewer points than their resolution has"),
         ("warning", "published in more than one currency"),
     ]
@@ -60,11 +60,33 @@ def test_price_problems_are_named() -> None:
 
 
 def test_long_lists_are_shortened() -> None:
-    frame = prices().iloc[[0, 5]]
+    frame = pd.concat([prices(), prices().iloc[:4]], ignore_index=True)
 
     (finding,) = checks.check_prices(frame)
 
     assert finding.message.endswith("and 1 more")
+
+
+def test_every_missing_day_of_prices_is_named() -> None:
+    hours = pd.date_range("2026-11-17T23:00Z", "2026-12-22T22:00Z", freq="h")
+    market_day = pd.Series(hours.tz_convert("Europe/Brussels").date)
+    absent = market_day.isin([date(2026, 11, 20), date(2026, 12, 19)])
+    frame = pd.DataFrame(
+        {"zone": "HU", "hour_utc": hours, "price": 100.0, "currency": "EUR", "points": 4}
+    ).assign(expected_points=4)
+
+    (two,) = checks.check_prices(frame.loc[~absent])
+    (one,) = checks.check_prices(frame.loc[~absent | (market_day == date(2026, 12, 19))])
+
+    assert two.message == (
+        "hours missing between 2026-11-17 and 2026-12-22: 48 hours in 2 gaps, longest "
+        "2026-11-19 23:00 to 2026-11-20 22:00 (24 h); 2026-12-18 23:00 to 2026-12-19 22:00 (24 h) "
+        "UTC"
+    )
+    assert one.message == (
+        "hours missing between 2026-11-17 and 2026-12-22: 1 gap, "
+        "2026-11-19 23:00 to 2026-11-20 22:00 (24 h) UTC"
+    )
 
 
 def weather(values: list[float], variable: str = "temperature_2m") -> pd.DataFrame:
@@ -92,7 +114,7 @@ def test_weather_gaps_empty_values_and_impossible_values_are_found() -> None:
 
     assert [(f.level, f.area, f.message.split(":")[0]) for f in findings] == [
         ("error", "weather kyiv actual shortwave_radiation", "1 values outside 0..1500"),
-        ("warning", "weather kyiv actual temperature_2m", "1 hours missing"),
+        ("warning", "weather kyiv actual temperature_2m", "hours missing"),
         ("warning", "weather actual temperature_2m", "20.0% of values are empty at kyiv"),
     ]
 

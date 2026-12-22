@@ -85,10 +85,11 @@ def chosen_quantiles() -> dict[float, str]:
     return {q: model + suffix for q, model in family_models(_BASE).items()}
 
 
-def missing_inputs(dataset: pd.DataFrame, day: date) -> list[str]:
+def missing_inputs(dataset: pd.DataFrame, day: date, today: date | None = None) -> list[str]:
     """What a forecast for `day` needs and the hourly table lacks, with how to get it: the
     day's hours, the Ukrainian prices of the day before, a weather forecast made two days ahead
-    for each weather variable, and the maximum cap of every hour."""
+    for each weather variable, and the maximum cap of every hour. Those weather forecasts are
+    complete on the day before; asked for earlier, `today` tells when to come back for them."""
     hours = dataset.loc[dataset["local_date"] == day]
     if hours.empty:
         return [f"the hours of {day} in the hourly table"]
@@ -100,10 +101,13 @@ def missing_inputs(dataset: pd.DataFrame, day: date) -> list[str]:
     absent = [column for column in weather if hours[column].isna().all()]
     if not weather or absent:
         names = ", ".join(column.removesuffix(WEATHER_FORECAST_SUFFIX) for column in absent)
-        missing.append(
-            f"the weather forecasts for {day}{f' ({names})' if names else ''} "
-            "(`uapf fetch weather`, then `uapf build`)"
+        how = (
+            f": they come with `uapf fetch weather` on {before}, before the auction closes at "
+            "12:00 Kyiv time"
+            if today is not None and today < before
+            else " (`uapf fetch weather`, then `uapf build`)"
         )
+        missing.append(f"the weather forecasts for {day}{f' ({names})' if names else ''}{how}")
     if hours["cap_max_uah"].isna().any():
         missing.append(f"the maximum price cap of {day} (a rule in the caps table, or `--caps`)")
     return missing
@@ -130,9 +134,10 @@ def forecast_day(
     *,
     jobs: int = 1,
     calibration_days: int = CALIBRATION_DAYS,
+    today: date | None = None,
 ) -> DayForecast:
     """The forecast for delivery day `day` from the hourly table, which must run through it."""
-    missing = missing_inputs(dataset, day)
+    missing = missing_inputs(dataset, day, today)
     if missing:
         raise ForecastError(f"the forecast for {day} needs " + "; ".join(missing))
     earlier = warm_up_days(day, set(dataset["local_date"]), calibration_days)

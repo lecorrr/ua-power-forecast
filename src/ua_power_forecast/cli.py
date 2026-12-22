@@ -588,7 +588,13 @@ def _forecast(args: argparse.Namespace, store: DataStore, services: Services) ->
     day = args.day or last_price_day + timedelta(days=1)
     weather, rates = store.read_table("weather"), store.read_table("rates")
     dataset = build_dataset(prices, weather, rates, load_caps(args.caps), through=day)
-    forecast = forecast_day(dataset, day, jobs=args.jobs, calibration_days=args.calibration_days)
+    forecast = forecast_day(
+        dataset,
+        day,
+        jobs=args.jobs,
+        calibration_days=args.calibration_days,
+        today=services.today(),
+    )
     now = services.now()
     print("\n".join(forecast_lines(forecast, now)))
     record = {
