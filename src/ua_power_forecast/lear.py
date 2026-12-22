@@ -33,7 +33,13 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LassoLarsIC
 
 from ua_power_forecast.cutoff import Information
-from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix, require_column
+from ua_power_forecast.features import (
+    CLOCK_HOURS,
+    MIN_DAYS,
+    InvariantScaler,
+    daily_matrix,
+    require_column,
+)
 
 PRICE_LAGS = (1, 2, 3, 7)
 # Tuesday to Sunday; with the intercept, a seventh dummy would only repeat it. Holidays are a
@@ -44,7 +50,6 @@ BINARY_INPUTS = ("is_holiday", *(f"weekday_{day}" for day in WEEKDAYS))
 # What LARS says when inputs are collinear and when the path nears a perfect fit, both far
 # from where the AIC picks the penalty; any other convergence warning still shows.
 LARS_NOTICES = ("Regressors in active set degenerate", "Early stopping the lars path")
-MAD_TO_SD = 1.4826  # the MAD of normally distributed data times this is its standard deviation
 
 
 def fit_lasso_aic(x: np.ndarray, y: np.ndarray) -> LassoLarsIC:
@@ -61,29 +66,6 @@ def fit_lasso_aic(x: np.ndarray, y: np.ndarray) -> LassoLarsIC:
     model = LassoLarsIC(criterion="aic", max_iter=2500, noise_variance=noise_variance)  # type: ignore[no-untyped-call]  # scikit-learn is untyped
     fitted: LassoLarsIC = model.fit(x, y)
     return fitted
-
-
-@dataclass(frozen=True)
-class InvariantScaler:
-    """Median and MAD scaling followed by asinh, column by column."""
-
-    median: np.ndarray
-    scale: np.ndarray
-
-    @classmethod
-    def fit(cls, values: np.ndarray) -> InvariantScaler:
-        median = np.median(values, axis=0)
-        mad = MAD_TO_SD * np.median(np.abs(values - median), axis=0)
-        # Half or more equal values give a MAD of zero, as a cap that changed once in the window
-        # does: the standard deviation stands in, and a constant column keeps a scale of one.
-        std = values.std(axis=0)
-        return cls(median=median, scale=np.where(mad > 0, mad, np.where(std > 0, std, 1.0)))
-
-    def transform(self, values: np.ndarray) -> np.ndarray:
-        return np.asarray(np.arcsinh((values - self.median) / self.scale), dtype=float)
-
-    def inverse(self, values: np.ndarray) -> np.ndarray:
-        return np.asarray(np.sinh(values) * self.scale + self.median, dtype=float)
 
 
 def lear_inputs(

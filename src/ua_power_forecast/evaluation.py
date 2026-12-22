@@ -8,7 +8,7 @@ model in the comparison.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from statistics import NormalDist
 
 import numpy as np
@@ -27,14 +27,19 @@ Ranges = Mapping[float, tuple[float, float]]
 LOG_LOSS_FLOOR = 1e-6
 
 
+def require_models(results: pd.DataFrame, models: Collection[str]) -> None:
+    """An error that names the models without forecasts in backtest results."""
+    missing = sorted(set(models) - set(results["model"]))
+    if missing:
+        raise BacktestError(f"no forecasts from {', '.join(missing)} in these results")
+
+
 def common_hours(
     results: pd.DataFrame, models: Sequence[str], with_columns: Sequence[str] = ()
 ) -> pd.DataFrame:
     """One row per hour with the price, `with_columns` and a column per model, where the price
     and every forecast are present."""
-    missing = sorted(set(models) - set(results["model"]))
-    if missing:
-        raise BacktestError(f"no forecasts from {', '.join(missing)} in these results")
+    require_models(results, models)
     hours = results.drop_duplicates("hour_utc").set_index("hour_utc")
     hours = hours[["local_date", "actual", *with_columns]]
     forecasts = results.pivot(index="hour_utc", columns="model", values="forecast")

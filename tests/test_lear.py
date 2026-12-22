@@ -13,7 +13,8 @@ from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cutoff import information_at
 from ua_power_forecast.errors import DatasetError
 from ua_power_forecast.evaluation import summary
-from ua_power_forecast.lear import InvariantScaler, Lear, fit_lasso_aic, lear_inputs
+from ua_power_forecast.features import InvariantScaler
+from ua_power_forecast.lear import Lear, fit_lasso_aic, lear_inputs
 
 # The synthetic table has one weather variable, temperature, and Hungary as its neighbour.
 SMALL = Lear(windows=(200,), weather=("temperature_2m",))

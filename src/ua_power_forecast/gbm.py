@@ -33,7 +33,13 @@ import pandas as pd
 
 from ua_power_forecast.cutoff import Information
 from ua_power_forecast.errors import DatasetError
-from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix, require_column
+from ua_power_forecast.features import (
+    CLOCK_HOURS,
+    MIN_DAYS,
+    daily_matrix,
+    require_column,
+    require_window,
+)
 
 MODEL = "the gradient-boosting model"
 PRICE_LAGS = (1, 2, 3, 7)
@@ -147,8 +153,7 @@ class Gbm:
             raise ValueError(f"loss must be one of {', '.join(LOSSES)}; got {self.loss!r}")
         if not 0 < self.quantile < 1:
             raise ValueError(f"quantile must be between 0 and 1; got {self.quantile}")
-        if self.window < MIN_DAYS:
-            raise ValueError(f"window must be at least {MIN_DAYS} days; got {self.window}")
+        require_window(self.window)
 
     def forecast(self, information: Information) -> np.ndarray:
         fitted = self._fit(information)

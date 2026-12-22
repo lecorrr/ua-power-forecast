@@ -33,7 +33,7 @@ import pandas as pd
 from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cap_hits import CAP_AWARE_SUFFIX
 from ua_power_forecast.cutoff import Information
-from ua_power_forecast.errors import BacktestError
+from ua_power_forecast.evaluation import require_models
 from ua_power_forecast.features import CLOCK_HOURS, daily_matrix
 
 QUANTILES = (0.05, 0.25, 0.5, 0.75, 0.95)
@@ -87,9 +87,7 @@ def cap_aware_quantiles(results: pd.DataFrame, family: str, classifier: str) -> 
     named `<family>_qNN+cap` (see the module's description). An hour without a forecast stays
     without one."""
     models = family_models(family)
-    missing = sorted({*models.values(), classifier} - set(results["model"]))
-    if missing:
-        raise BacktestError(f"no forecasts from {', '.join(missing)} in these results")
+    require_models(results, [*models.values(), classifier])
     probability = results.loc[results["model"] == classifier].set_index("hour_utc")["forecast"]
     hours = results.loc[results["model"] == models[QUANTILES[0]]].drop(
         columns=["model", "forecast"]
@@ -127,9 +125,7 @@ def calibrated(
 ) -> pd.DataFrame:
     """The family's quantiles in backtest results calibrated as the module's description says,
     as rows named `<model>+cqr`, kept within the caps and in order; the median is unchanged."""
-    missing = sorted(set(family.values()) - set(results["model"]))
-    if missing:
-        raise BacktestError(f"no forecasts from {', '.join(missing)} in these results")
+    require_models(results, family.values())
     table = _family_table(results, family)
     known = table.dropna(subset=["actual", *QUANTILES])
     out = pd.DataFrame(np.nan, index=table.index, columns=list(QUANTILES))

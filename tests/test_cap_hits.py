@@ -22,8 +22,8 @@ from ua_power_forecast.errors import BacktestError
 from ua_power_forecast.evaluation import brier_diebold_mariano, probability_summary
 from ua_power_forecast.features import MIN_DAYS
 
-# Fewer rounds than the defaults to keep the tests quick; the code path is the same. The
-# synthetic table has temperature as its only weather variable.
+# Fewer rounds and less weather than the defaults to keep the tests quick; the code path is the
+# same.
 SMALL = CapGbm(rounds=100, weather=("temperature_2m",))
 FORTNIGHT = [date(2025, 1, 6) + timedelta(days=n) for n in range(14)]
 

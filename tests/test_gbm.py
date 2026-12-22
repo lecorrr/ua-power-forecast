@@ -17,8 +17,8 @@ from ua_power_forecast.evaluation import summary
 from ua_power_forecast.features import MIN_DAYS
 from ua_power_forecast.gbm import Gbm, gbm_rows
 
-# Fewer, larger steps than the defaults to keep the tests quick; the code path is the same.
-# The synthetic table has temperature as its only weather variable and Hungary as its neighbour.
+# Fewer, larger steps and less weather than the defaults to keep the tests quick; the code path
+# is the same.
 SMALL = Gbm(rounds=100, learning_rate=0.15, weather=("temperature_2m",))
 SMALL_LEVEL = Gbm(
     name="gbm_level", target="level", rounds=100, learning_rate=0.15, weather=("temperature_2m",)

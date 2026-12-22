@@ -28,9 +28,8 @@ import numpy as np
 import pandas as pd
 
 from ua_power_forecast.cutoff import Information
-from ua_power_forecast.errors import BacktestError
-from ua_power_forecast.evaluation import common_hours
-from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix
+from ua_power_forecast.evaluation import common_hours, require_models
+from ua_power_forecast.features import CLOCK_HOURS, MIN_DAYS, daily_matrix, require_window
 from ua_power_forecast.gbm import gbm_rows, lightgbm_parameters
 
 # Prices are published to the kopiyka, and one at the cap equals it; a hryvnia of room also
@@ -71,9 +70,7 @@ def cap_aware(results: pd.DataFrame, models: Sequence[str], classifier: str) -> 
     `<model>+cap`: each kept between its hour's minimum and maximum cap, and set to the maximum
     where `classifier` gave the hour at least CAP_AWARE_FROM of clearing there. An hour without a
     forecast stays without one, and one without a probability is only kept within the caps."""
-    missing = sorted({*models, classifier} - set(results["model"]))
-    if missing:
-        raise BacktestError(f"no forecasts from {', '.join(missing)} in these results")
+    require_models(results, [*models, classifier])
     probability = results.loc[results["model"] == classifier].set_index("hour_utc")["forecast"]
     aware = []
     for model in models:
@@ -133,8 +130,7 @@ class CapGbm:
     seed: int = 0
 
     def __post_init__(self) -> None:
-        if self.window < MIN_DAYS:
-            raise ValueError(f"window must be at least {MIN_DAYS} days; got {self.window}")
+        require_window(self.window)
 
     def forecast(self, information: Information) -> np.ndarray:
         rows = cap_rows(information, self.weather, self.neighbours)
