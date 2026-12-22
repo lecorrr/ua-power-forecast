@@ -272,11 +272,28 @@ imports it; everything else works without it, and the pipeline runs every check 
 - **The same forecast every time, on one processor:** one thread, and seeds that leave the
   caller's random numbers alone; a test checks that two processes train the same networks.
   PyTorch picks its kernels to suit the processor, so another kind gives slightly different
-  networks: with this one held to the instructions of an older generation, the forecasts moved
-  by 1 to 2 UAH/MWh an hour on average, and by 33 at most, over four days.
+  networks: with this one held to the instructions of an older generation, `mlp`'s forecasts moved
+  by 2.8 UAH/MWh an hour on average over 61 days of the validation year, and by 72 at most, and
+  its MAE by 0.2.
 - **Size:** `mlp` has 6,081 weights, `gru` 28,513 and `dnn` 93,336. Networks this small are trained
   on the processor, spread over the backtest's processes like every other model; a GPU is
-  neither needed nor used.
+  neither needed nor used. Each process takes about half a gigabyte of memory.
+- **What the settings are worth.** Each line is one `mlp` over the whole validation year, scored by
+  MAE after the cap rule, alone and averaged with `gbm`, where `gbm+cap` alone scored 809.9. They
+  were measured on a prototype without the bound and with two of the four inputs about the cap.
+
+  | one network | alone | averaged with `gbm` |
+  |---|---|---|
+  | as shipped, from three different starting weights | 803.6 to 805.5 | 791.2 to 791.6 |
+  | the mean of those three | 802.0 | 790.6 |
+  | 60 passes instead of 30 | 802.3 | 789.6 |
+  | 15 passes | 814.7 | 798.6 |
+  | no dropout | 811.8 | 794.1 |
+  | one year of history instead of three | 808.6 | 796.9 |
+  | no inputs about the cap | 814.7 | 798.0 |
+
+  More passes change no more than another start does, so 30 are enough. Every row of the last
+  column beats `gbm+cap` with p below 0.01: the gain from averaging does not hang on the settings.
 
 **The average.** When a run has both `gbm` and `mlp`, `backtest.averaged` adds the mean of their
 forecasts, `gbm+mlp`, as one more price model, made cap-aware like the others. The mean of two
@@ -383,7 +400,8 @@ without the rest of this document:
 
 ## What the validation year showed
 
-The first run on real prices, December 2024 to November 2025 (the table is in the README):
+On real prices, December 2024 to November 2025, with every model in one run (the tables are in the
+README):
 
 - **LEAR loses only at the cap.** In the 87% of hours that cleared below the maximum cap its MAE
   was 978 against naive's 1,026; in the 13% at the cap, 779 against 361. In evening hours that
@@ -405,33 +423,49 @@ The first run on real prices, December 2024 to November 2025 (the table is in th
 - **The change target did its job.** In August 2025, when the evening cap rose from 9,000 to
   15,000, `gbm` scored 0.788 and `gbm_level` 0.880; over the year, in the hours from 19:00 to
   21:00 where that cap applies, `gbm` scored 0.86 to 0.93 and `gbm_level` 0.94 to 1.09.
-- **In October 2025 every fitted model did worse than naive** (`gbm` 1.069, LEAR 1.190);
-  November had the most hours at the cap (31%), and LEAR its worst month (1.243).
-- **Reproducible:** the run gives the same numbers to the last digit on two machines from the
-  same data pack.
-
-- **Ranges need calibrating, and the cap helps them too.** The quantile trees beat the naive
-  range on the pinball loss by a fifth (269.5 against 338.7) with ranges that were too narrow:
+- **In October 2025 LEAR and the trees did worse than naive** (`gbm` 1.069, LEAR 1.190), and
+  `gbm+mlp+cap` no better (1.010); November had the most hours at the cap (31%), and LEAR its worst
+  month (1.243).
+- **Reproducible:** the run gives the same numbers to the last digit on two machines from the same
+  data pack, except for the networks, which depend a little on the processor.
+- **The trees' ranges need calibrating, and the cap helps them too.** The quantile trees beat the
+  naive range on the pinball loss by a fifth (269.5 against 338.7) with ranges that were too narrow:
   the 90% range held 77.9% of the prices, and misses fell over it 10.4% of the time where 5% was
-  meant. Cap-aware quantiles brought that to 6.9%, and calibration brought the 90% range to
-  89.9% and the 50% range to 51.5%. `gbm+cap+cqr` is 30% narrower than the naive range at 90%,
-  with a Winkler score 37% lower, and each step beats the one before with p < 0.001. The misses
-  left are lopsided, 6.7% under the range and 3.4% over, since no price clears above the cap.
+  meant. Cap-aware quantiles brought that to 6.9%, and calibration brought the 90% range to 89.9%
+  and the 50% range to 51.5%. `gbm+cap+cqr` is 30% narrower than the naive range at 90%, with a
+  Winkler score 37% lower, and each step beats the one before with p < 0.001. The misses left are
+  lopsided, 6.7% under the range and 3.4% over, since no price clears above the cap.
 - **Recalibrating the cap probabilities did not pay.** A logistic fit on the log odds, refitted
   daily on the 28, 56 or 112 days before, lowered the Brier score by about 1% (p from 0.16 to
   0.29).
-- **Neither did averaging.** The mean of `gbm+cap` and `gbm_level+cap` scored an MAE of 808.1
-  against 809.9 (p = 0.30); with `lear+cap` the mean scored 814.7 and the median 811.1. The
-  averages lowered the RMSE (1,234 for the mean of all three, against 1,282), but the forecasts
+- **Neither did averaging the two tree models.** The mean of `gbm+cap` and `gbm_level+cap` scored an
+  MAE of 808.1 against 809.9 (p = 0.30); with `lear+cap` the mean scored 814.7 and the median 811.1.
+  The averages lowered the RMSE (1,234 for the mean of all three, against 1,282), but the forecasts
   aim at the median, and the two tree models make similar mistakes.
+- **A network for every hour does as well as the trees, in its own way.** `mlp+cap` scored 802.6
+  against 809.9 (p = 0.20). Below the cap the two are level (880 against 879); at the cap the
+  network misses by 290 on average, the trees by 351. `gru+cap`, which reads the whole day in order,
+  scored 803.2: no gain. `dnn+cap`, the whole day in and 24 prices out, scored 832.6, better than
+  LEAR on the same inputs (p < 0.001) and worse than the trees (p = 0.02).
+- **Averaging the trees with the network pays.** `gbm+mlp+cap` scored 791.1, better than the trees
+  (p < 0.001) and than the network (p = 0.004), and beat the trees in 10 months of 12. The mean of
+  two forecasts gains, in the hours they miss on opposite sides of the price, the smaller of the two
+  misses. The two tree models do so in 7.8% of the hours, worth 6.7 UAH/MWh over the year; `gbm+cap`
+  and `mlp+cap` in 12.1%, worth 14.6. LEAR does so most, 16.6% and 33.1, but it is so much weaker
+  that its mean with the trees is worse than the trees alone.
+- **The average gives the best ranges too, and barely needs calibrating.** The network's 90% range
+  held 92.4% of the prices as it came, where the trees' held 77.9%, but it is wide. Their mean,
+  cap-aware, held 90.9%; calibration made that 91.9% and lowered the pinball loss only from 252.5 to
+  252.0 (p = 0.004). Against the calibrated trees, `gbm+mlp+cap+cqr` scored 252.0 to 258.1 (p <
+  0.001), and 4,371 to 4,521 on the Winkler score.
 - **What moves `gbm`:** over every seventh day of the year, yesterday's price moved its forecasts
   about twice as far as any other input, then solar radiation, the weekday and last week's
   price; the caps and holidays moved them least (mean absolute SHAP values).
 
 `notebooks/01-validation-year.ipynb` holds all of this: the breakdowns by month, hour and the
 cap, the L2 experiment, the August raise, the reliability of the cap probabilities and the
-recalibration test, the SHAP summary, the price ranges and the averages, computed with
-`analysis` from the saved run.
+recalibration test, the SHAP summary, the networks, the averages and the price ranges, computed
+with `analysis` from the saved run.
 
 ## Open questions
 

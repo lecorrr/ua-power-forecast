@@ -57,8 +57,8 @@
   coverage, width, the Winkler score, the pinball loss and a Diebold-Mariano test on it.
 - `find_run` also finds runs by the range families they scored.
 - The notebook has two more sections, on the price ranges and on averaging the point forecasts,
-  and tries recalibrating the cap probabilities; neither averaging nor recalibration paid, and
-  both are left out of the models.
+  and tries recalibrating the cap probabilities; neither averaging the two tree models nor
+  recalibration paid, and both are left out of the models.
 - Part 7 begins. Each run record also keeps the git commit it ran from, whether tracked files
   differed from it, the Python, library versions, processor and core count, and the run's
   duration; `uapf runs` lists the saved runs, newest first, with the best point model and range
@@ -89,6 +89,9 @@
 - `uapf forecast` and `uapf report` use that mean, and the forecast names what it is made from;
   `uapf forecast --trees-only` does without PyTorch. The report said that inputs were taken at
   12:00 the day before the auction; the auction itself closes then, the day before delivery.
+- On the validation year the mean of the trees and the network scored an MAE of 791.1, against
+  809.9 for the trees and 802.6 for the network, and its calibrated ranges a pinball loss of 252.0
+  against 258.1. The notebook has new sections on the networks and on why averaging these two pays.
 - A run record lists the optional libraries that are installed.
 
 ## 0.1.0 - 2026-12-17

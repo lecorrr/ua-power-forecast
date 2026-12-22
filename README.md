@@ -3,6 +3,12 @@
 Forecasting tomorrow's 24 hourly prices on Ukraine's day-ahead electricity market (РДН), using
 only what is known when the auction closes at 12:00 Kyiv time the day before.
 
+Over the validation year, December 2024 to November 2025, the best forecast misses the price by
+791 UAH/MWh on average, 16% less than the naive benchmark of the field, and its 90% price ranges
+held 92% of the prices. [The client report](docs/client-report/report.md) says it in plain
+English and [the notebook](notebooks/01-validation-year.ipynb) has the analysis. The test year that
+follows is still closed.
+
 The project is built in seven parts:
 
 | Part | What | Status |
@@ -11,8 +17,8 @@ The project is built in seven parts:
 | 2 | Exploration notebooks | the validation year, `notebooks/01-validation-year.ipynb` |
 | 3 | Backtesting with a noon cutoff, naive baselines, significance tests | done, run on the validation year |
 | 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | done, run on the validation year |
-| 5 | PyTorch: a benchmark-style network and a sequence model | planned |
-| 6 | Price ranges with measured coverage, an ensemble | done: calibrated ranges; averaging did not pay |
+| 5 | PyTorch: a benchmark-style network and a sequence model | done, run on the validation year |
+| 6 | Price ranges with measured coverage, an ensemble | done: the mean of the trees and a network, calibrated |
 | 7 | Forecast command, experiment records, client report | done |
 
 ## Data
@@ -34,18 +40,22 @@ Python 3.13 and [uv](https://docs.astral.sh/uv/). LightGBM needs the system's Op
 libgomp on Linux, which comes with GCC, or `brew install libomp` on macOS.
 
 ```bash
-uv sync --locked              # add --extra neural for the neural networks: PyTorch, about 3 GB
+uv sync --locked --extra neural   # with PyTorch for the neural networks, about 3 GB
 uv run uapf fetch weather
 uv run uapf fetch rates
 uv run uapf fetch prices      # asks for the ENTSO-E token without showing it
 uv run uapf build
 uv run uapf check
 uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the processed tables
-uv run uapf backtest          # the models over the validation year, scored and saved
+uv run uapf backtest --models all   # every model over the validation year, scored and saved
 uv run uapf runs              # the saved runs, newest first
 uv run uapf forecast          # the next delivery day: forecast, ranges and chance of the cap
 uv run uapf report            # the client report from the newest validation run
 ```
+
+PyTorch is optional. Without `--extra neural`, run `uapf backtest` without `--models all`, which
+leaves the networks out, and `uapf forecast --trees-only`; only the client report needs a run with
+the networks.
 
 To get an ENTSO-E token: register on the Transparency Platform, email transparency@entsoe.eu with
 "RESTful API access" in the subject and your registered address in the body, then generate the
@@ -64,7 +74,7 @@ the final word, and every run that touches it is recorded:
 
 ```bash
 uv run uapf backtest                                  # validation year, all but the networks
-uv run uapf backtest --models all                     # with the networks, which take longer
+uv run uapf backtest --models all                     # with the networks: over 4 core-hours
 uv run uapf backtest --since 2025-03-01 --until 2025-03-31 --models naive,naive_d7
 uv run uapf backtest --period test                    # recorded in the test ledger
 ```
@@ -78,8 +88,9 @@ per CPU core unless `--jobs` says otherwise.
 Three neural networks, trained again every day with PyTorch, join them on request. `dnn` has the
 shape of the field's benchmark network, the whole day in and its 24 prices out; `mlp` forecasts
 one hour at a time, one network for all the hours; and `gru` adds a recurrent layer that reads
-the hours of the day in order. They need `uv sync --extra neural` and no GPU. When `gbm` and
-`mlp` both run, the mean of their forecasts is scored as well, as `gbm+mlp`.
+the hours of the day in order. They need `uv sync --extra neural` and no GPU, and each process
+takes about half a gigabyte of memory. When `gbm` and `mlp` both run, the mean of their forecasts
+is scored as well, as `gbm+mlp`.
 
 Hours that clear at the maximum price cap are forecast apart, as probabilities: `cap_base_rate`
 is the share of the last 28 days on which the hour did, and `cap_gbm` a LightGBM classifier. They
@@ -161,7 +172,7 @@ opened. [The report on the validation year](docs/client-report/report.md) is the
 The validation year, 1 December 2024 to 30 November 2025, 8,760 hours; the test year has not been
 opened. MAE and RMSE are in UAH/MWh, rMAE is MAE relative to `naive`, and p is the
 Diebold-Mariano p-value for beating it. The same data pack gives the same numbers on another
-machine.
+machine, except for the networks, which another kind of processor trains slightly differently.
 
 | model | MAE | RMSE | sMAPE | rMAE | p |
 |---|---|---|---|---|---|
@@ -171,9 +182,17 @@ machine.
 | lear | 951.9 | 1,370.6 | 29.5% | 1.014 | 0.701 |
 | lear+cap | 909.8 | 1,341.5 | 28.9% | 0.969 | 0.091 |
 | gbm | 820.8 | 1,281.7 | 27.6% | 0.874 | < 0.001 |
-| **gbm+cap** | **809.9** | 1,282.0 | **27.1%** | **0.862** | < 0.001 |
+| gbm+cap | 809.9 | 1,282.0 | 27.1% | 0.862 | < 0.001 |
 | gbm_level | 834.2 | 1,276.6 | 27.5% | 0.888 | < 0.001 |
 | gbm_level+cap | 819.7 | 1,274.9 | 27.1% | 0.873 | < 0.001 |
+| dnn | 866.4 | 1,382.9 | 29.0% | 0.923 | < 0.001 |
+| dnn+cap | 832.6 | 1,347.5 | 27.8% | 0.887 | < 0.001 |
+| mlp | 811.3 | 1,282.8 | 27.0% | 0.864 | < 0.001 |
+| mlp+cap | 802.6 | 1,276.9 | 26.6% | 0.855 | < 0.001 |
+| gru | 815.0 | 1,290.2 | 27.3% | 0.868 | < 0.001 |
+| gru+cap | 803.2 | 1,281.1 | 26.6% | 0.855 | < 0.001 |
+| gbm+mlp | 797.8 | **1,255.7** | 26.7% | 0.850 | < 0.001 |
+| **gbm+mlp+cap** | **791.1** | 1,256.4 | **26.4%** | **0.842** | < 0.001 |
 
 13.1% of the hours cleared at the maximum cap; `cap_gbm` forecast them with a Brier skill score
 of 0.209 over the base rate (p < 0.001).
@@ -187,29 +206,39 @@ of 0.209 over the base rate (p < 0.001).
 - Forecasting the change from the day before, not the price, paid off where it was meant to: in
   August 2025, when the evening cap went from 9,000 to 15,000, `gbm` scored 0.788 and `gbm_level`
   0.880.
-- Averaging the forecasts did not pay: the mean of `gbm+cap` and `gbm_level+cap` scored an MAE of
-  808.1 (p = 0.30 for beating `gbm+cap`), and adding LEAR made it worse.
+- A small network that forecasts one hour at a time does as well as the trees: `mlp+cap` scored
+  802.6 against 809.9 (p = 0.20). Reading the day in order adds nothing (`gru+cap` 803.2), and
+  the benchmark's shape, the whole day at once, does worse (`dnn+cap` 832.6).
+- Averaging the trees with the network beats both: `gbm+mlp+cap` scored 791.1, 2.3% below the trees
+  (p < 0.001). The mean of two forecasts gains only in hours where one misses above the price and
+  the other below. The trees and the network do so in 12% of the hours, the two tree models in
+  8%, and averaging those two did not pay (808.1, p = 0.30).
 
 The price ranges on the same year. "Held" is the share of prices inside the range; the Winkler
 score charges a 90% range its width plus 20 times any miss; widths, Winkler scores and pinball
 losses are in UAH/MWh; and p is the Diebold-Mariano p-value for beating the naive range on the
-pinball loss.
+pinball loss. The notebook has the families calibrated without the caps as well.
 
 | family | 50% held | 50% width | 90% held | 90% width | Winkler 90% | pinball | p |
 |---|---|---|---|---|---|---|---|
 | naive | 48.2% | 1,123 | 85.1% | 4,337 | 7,197 | 338.7 | |
 | gbm | 37.7% | 998 | 77.9% | 2,584 | 5,181 | 269.5 | < 0.001 |
 | gbm+cap | 44.1% | 989 | 81.6% | 2,542 | 4,961 | 263.9 | < 0.001 |
-| gbm+cqr | 51.9% | 1,176 | 89.8% | 3,061 | 4,569 | 260.1 | < 0.001 |
-| **gbm+cap+cqr** | **51.5%** | 1,134 | **89.9%** | 3,030 | **4,521** | **258.1** | < 0.001 |
+| gbm+cap+cqr | 51.5% | 1,134 | 89.9% | 3,030 | 4,521 | 258.1 | < 0.001 |
+| mlp | 51.3% | 1,387 | 92.4% | 4,254 | 5,204 | 270.2 | < 0.001 |
+| mlp+cap | 54.4% | 1,329 | 92.8% | 3,670 | 4,612 | 260.0 | < 0.001 |
+| mlp+cap+cqr | 53.1% | 1,329 | 92.2% | 3,693 | 4,605 | 259.9 | < 0.001 |
+| gbm+mlp | 46.4% | 1,192 | 90.4% | 3,419 | 4,609 | 257.0 | < 0.001 |
+| gbm+mlp+cap | 50.9% | 1,171 | 90.9% | 3,226 | 4,395 | 252.5 | < 0.001 |
+| **gbm+mlp+cap+cqr** | 52.5% | 1,207 | 91.9% | 3,299 | **4,371** | **252.0** | < 0.001 |
 
-- The quantile trees beat the naive range on the pinball loss by a fifth, but their ranges were
-  too narrow: the 90% range held 78% of the prices.
-- Calibration brought both ranges to what they claim, and `gbm+cap+cqr`'s 90% range is still 30%
-  narrower than the naive one, with a Winkler score 37% lower. Each step, cap-aware and
-  calibrated, beats the one before with p < 0.001.
+- The trees' ranges are too narrow, holding 78% of the prices where 90% was meant, and need
+  calibrating. The network's come out close to what they claim (92%) but wider.
+- The mean of the two beats both (p < 0.001 against each), before calibration and after it.
+  `gbm+mlp+cap+cqr`'s 90% range is 24% narrower than the naive one, with a Winkler score 39% lower
+  and a pinball loss of 252.0 against 258.1 for the calibrated trees (p < 0.001).
 - The coverage holds over the year, not in every kind of hour: at the cap the 90% range held
-  96.7% of the prices, below it 88.9%, and by month from 85.7% to 95.7%.
+  96.3% of the prices, below it 91.2%, and by month from 86.2% to 96.5%.
 - Recalibrating the cap probabilities, which are too confident above 70%, lowered the Brier score
   by about 1% (p from 0.16 to 0.29), so they are left as they are.
 

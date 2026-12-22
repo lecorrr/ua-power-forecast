@@ -11,7 +11,7 @@ their mean is a little closer to the prices than any one of them.
 
 A forecast depends only on its data, its plan and the processor: one thread trains it, on random
 numbers that come from the plan's seed and leave the caller's alone. Another kind of processor
-moves it by a hryvnia or two an hour, because PyTorch picks its kernels to suit.
+moves it by a few hryvnias an hour, because PyTorch picks its kernels to suit.
 
 No network forecasts beyond the targets it learned from. Trees cannot; a network can, when its
 inputs combine in a way it has not seen, and undoing the asinh of the targets then turns a
