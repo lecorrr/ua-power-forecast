@@ -29,6 +29,8 @@
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, saved runs, the test ledger | `cutoff`, `errors`, `store` |
 | `models` | Every model the commands can run, by the name the command line uses | `backtest`, `baselines`, `cap_hits`, `gbm`, `lear`, `ranges` |
 | `forecast` | One delivery day with the chosen models: the inputs it needs, the forecast, its text and files | `backtest`, `cap_hits`, `cutoff`, `errors`, `features`, `models`, `ranges`, `store` |
+| `report` | The client report from a saved run: its figures, its text, Markdown and HTML | `cap_hits`, `charts`, `contracts`, `errors`, `evaluation`, `forecast`, `models`, `store` |
+| `charts` | The client report's charts as PNG files | `contracts` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
 
 The sources never import each other. Only `cli` creates network clients, so every module below
@@ -300,6 +302,30 @@ Ukrainian price:
   kopiyka, and `forecast.json`, the record: the day and its close, whether the forecast was made
   after the close, the last price day, the days it calibrated on, every model's settings, the
   data manifest's hash, the code and the machine, and how long it took.
+
+## The client report
+
+`uapf report` turns the newest saved run of the chosen models into a report a client can read
+without the rest of this document:
+
+- **What it reports on.** The forecast is what `uapf forecast` gives, the median of the
+  calibrated ranges, and the benchmark is `naive`, described in words: the same hour a day
+  earlier, or a week earlier for Mondays and weekends. A run qualifies when it scored `naive`,
+  `cap_gbm` and the calibrated ranges.
+- **Numbers computed, sentences earned.** Every figure comes from the run when the report is
+  written. A sentence that reads something into the figures appears only when they bear it out:
+  "as often as they claim" only when both ranges are within 2 points of 50% and 90%, "the gain
+  comes from fewer large misses" only when large misses fell by clearly more than typical ones,
+  the months the benchmark won by name. The caveat that the models were chosen on the year
+  shown appears for the validation year and gives way, on the test year, to one saying the year
+  was held back.
+- **Two forms of one text.** The report is a list of blocks (headings, paragraphs, bullets,
+  tables, charts) rendered twice: as Markdown with PNG files, which reads well on GitHub, and as
+  one HTML page with the charts inside, which can be sent or printed as it is.
+- **Charts.** `charts` draws them with matplotlib's object interface, so nothing depends on a
+  global backend, in the notebooks' style, and saves them without a version stamp, so the
+  example in `docs/client-report` changes only when its figures do. `make report-example`
+  writes that example again from the newest validation run.
 
 ## What the validation year showed
 

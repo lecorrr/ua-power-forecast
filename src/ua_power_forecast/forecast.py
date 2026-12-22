@@ -40,6 +40,9 @@ from ua_power_forecast.ranges import (
 from ua_power_forecast.store import save_folder
 
 RANGE_FAMILY = "gbm_range"
+_BASE = RANGE_FAMILIES[RANGE_FAMILY][0]
+# The chosen ranges as the backtest's tables name them.
+CHOSEN_FAMILY = f"{_BASE}{CAP_AWARE_SUFFIX}{CALIBRATED_SUFFIX}"
 # The weather forecasts every hour of a day has at its close: started two days ahead (cutoff).
 WEATHER_FORECAST_SUFFIX = "__forecast_d2"
 # The forecast's columns from the chosen quantiles, in the order a reader goes through them.
@@ -73,6 +76,13 @@ class DayForecast:
         """The settings of every model that made it, by name."""
         chosen = [*RANGE_FAMILIES[RANGE_FAMILY][1], CAP_FORECASTERS[CAP_CLASSIFIER]]
         return {model.name: repr(model) for model in chosen}
+
+
+def chosen_quantiles() -> dict[float, str]:
+    """The chosen models' names in backtest results, by quantile: gbm_q05+cap+cqr and so on.
+    The forecast is the one for the median."""
+    suffix = CAP_AWARE_SUFFIX + CALIBRATED_SUFFIX
+    return {q: model + suffix for q, model in family_models(_BASE).items()}
 
 
 def missing_inputs(dataset: pd.DataFrame, day: date) -> list[str]:
@@ -128,15 +138,13 @@ def forecast_day(
     earlier = warm_up_days(day, set(dataset["local_date"]), calibration_days)
     models = [*RANGE_FAMILIES[RANGE_FAMILY][1], CAP_FORECASTERS[CAP_CLASSIFIER]]
     results = run_backtest(dataset, models, [*earlier, day], jobs=jobs)
-    family = RANGE_FAMILIES[RANGE_FAMILY][0]
-    aware = cap_aware_quantiles(results, family, CAP_CLASSIFIER)
+    aware = cap_aware_quantiles(results, _BASE, CAP_CLASSIFIER)
     results = pd.concat([results, aware], ignore_index=True)
-    aware_family = {q: model + CAP_AWARE_SUFFIX for q, model in family_models(family).items()}
+    aware_family = {q: model + CAP_AWARE_SUFFIX for q, model in family_models(_BASE).items()}
     results = pd.concat(
         [results, calibrated(results, aware_family, calibration_days)], ignore_index=True
     )
-    chosen = {q: model + CALIBRATED_SUFFIX for q, model in aware_family.items()}
-    hours = _hours_of(results, day, chosen)
+    hours = _hours_of(results, day, chosen_quantiles())
     if hours.drop(columns="min_cap_uah").isna().any(axis=None):
         raise ForecastError(
             f"the models gave no forecast for some hours of {day}: they need {MIN_DAYS} "
@@ -146,7 +154,8 @@ def forecast_day(
     return DayForecast(day, hours, earlier)
 
 
-def _chance(probability: float) -> str:
+def chance_text(probability: float) -> str:
+    """A probability as a whole percentage, with <1% and >99% for those that round to 0 or 100."""
     if probability < 0.005:
         return "<1%"
     return ">99%" if probability > 0.995 else f"{probability:.0%}"
@@ -181,7 +190,7 @@ def forecast_lines(forecast: DayForecast, now: datetime) -> list[str]:
         wide = f"{row['low_90_uah']:,.0f} to {row['high_90_uah']:,.0f}"
         lines.append(
             f"{time:<10}{row['forecast_uah']:>9,.0f}{middle:>20}{wide:>20}"
-            f"{_chance(float(row['p_max_cap'])):>12}{row['max_cap_uah']:>9,.0f}"
+            f"{chance_text(float(row['p_max_cap'])):>12}{row['max_cap_uah']:>9,.0f}"
         )
     lines.append("at the cap: the chance that the hour clears at the maximum cap")
     return lines

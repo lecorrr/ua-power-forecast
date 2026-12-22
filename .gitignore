@@ -11,3 +11,4 @@ dist/
 *.egg-info/
 .ipynb_checkpoints/
 mlruns/
+docs/client-report/report.html

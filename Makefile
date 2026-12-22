@@ -1,4 +1,4 @@
-.PHONY: check fmt lint types test data notebooks
+.PHONY: check fmt lint types test data notebooks report-example
 
 check: lint types test
 
@@ -28,3 +28,9 @@ notebooks:
 	uv run --group notebooks jupyter nbconvert --to notebook --execute --inplace \
 		--ExecutePreprocessor.timeout=1800 --ExecutePreprocessor.record_timing=False \
 		notebooks/*.ipynb
+
+# Writes the client report from the newest saved validation run into docs/client-report, the
+# example kept in the repository. The HTML version, with the charts inside, stays out of git.
+report-example:
+	rm -rf docs/client-report
+	uv run uapf report --out docs/client-report

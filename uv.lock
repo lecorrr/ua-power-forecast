@@ -1843,6 +1843,7 @@ dependencies = [
     { name = "entsoe-py" },
     { name = "holidays" },
     { name = "lightgbm" },
+    { name = "matplotlib" },
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyarrow" },
@@ -1864,7 +1865,6 @@ dev = [
 ]
 notebooks = [
     { name = "jupyterlab" },
-    { name = "matplotlib" },
 ]
 
 [package.metadata]
@@ -1873,6 +1873,7 @@ requires-dist = [
     { name = "entsoe-py", specifier = ">=1.0,<2" },
     { name = "holidays", specifier = ">=0.111" },
     { name = "lightgbm", specifier = ">=4.6" },
+    { name = "matplotlib", specifier = ">=3.10" },
     { name = "numpy", specifier = ">=2.3" },
     { name = "pandas", specifier = ">=3.1,<4" },
     { name = "pyarrow", specifier = ">=26" },
@@ -1892,10 +1893,7 @@ dev = [
     { name = "ruff", specifier = ">=0.17" },
     { name = "types-requests", specifier = ">=2.33" },
 ]
-notebooks = [
-    { name = "jupyterlab", specifier = ">=4.4" },
-    { name = "matplotlib", specifier = ">=3.10" },
-]
+notebooks = [{ name = "jupyterlab", specifier = ">=4.4" }]
 
 [[package]]
 name = "uri-template"

@@ -13,7 +13,7 @@ The project is built in seven parts:
 | 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | done, run on the validation year |
 | 5 | PyTorch: a benchmark-style network and a sequence model | planned |
 | 6 | Price ranges with measured coverage, an ensemble | done: calibrated ranges; averaging did not pay |
-| 7 | Forecast command, experiment records, client report | records and forecast command done |
+| 7 | Forecast command, experiment records, client report | done |
 
 ## Data
 
@@ -44,6 +44,7 @@ uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the 
 uv run uapf backtest          # every model over the validation year, scored and saved
 uv run uapf runs              # the saved runs, newest first
 uv run uapf forecast          # the next delivery day: forecast, ranges and chance of the cap
+uv run uapf report            # the client report from the newest validation run
 ```
 
 To get an ENTSO-E token: register on the Transparency Platform, email transparency@entsoe.eu with
@@ -135,6 +136,16 @@ in `data/forecasts/`. When the prices of the day before, the weather forecasts f
 its maximum cap are missing, it names them and the command that fetches them. A replayed day
 gives exactly the numbers the backtest scored for it.
 
+## The client report
+
+`uapf report` writes a report for a client from the newest saved run of the chosen models: how
+close the forecast gets against a simple benchmark, how often the ranges hold, how it does in
+hours at the price cap, a sample week and the method's limits, in plain English. It comes as
+Markdown with PNG charts and as one HTML file with the charts inside, to send or print. Every
+number is computed from the run, and every sentence that reads something into a number is
+written only when the run bears it out, so the same command reports on the test year once it is
+opened. [The report on the validation year](docs/client-report/report.md) is the example.
+
 ## Results so far
 
 The validation year, 1 December 2024 to 30 November 2025, 8,760 hours; the test year has not been
@@ -220,6 +231,7 @@ data/
   packs/        archives made by `uapf pack`
   backtests/    one folder per `uapf backtest` run, and the ledger of runs on the test year
   forecasts/    one folder per `uapf forecast`: the hours as CSV and the forecast's record
+  reports/      one folder per `uapf report`: report.md, report.html and the charts
 ```
 
 Every file is written to a temporary name and renamed into place, and `uapf check` compares each

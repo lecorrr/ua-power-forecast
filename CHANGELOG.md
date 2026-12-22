@@ -70,6 +70,11 @@
   prices are not known yet.
 - The model registry moved to `models` and saving a folder all or nothing to `store`, for the
   backtest and the forecast to share.
+- `uapf report` writes the client report from the newest saved run of the chosen models, as
+  Markdown with PNG charts and as one HTML page, in plain English; every number is computed from
+  the run and every sentence that interprets one appears only when the run bears it out.
+  `docs/client-report` holds the report on the validation year, written by `make
+  report-example`. matplotlib moved from the notebooks group to the main dependencies.
 
 ## 0.1.0 - 2026-12-17
 

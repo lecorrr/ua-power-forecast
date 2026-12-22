@@ -17,6 +17,7 @@ dependencies = [
     "scikit-learn>=1.6",
     "threadpoolctl>=3.5",
     "lightgbm>=4.6",
+    "matplotlib>=3.10",
 ]
 
 [project.scripts]
@@ -35,7 +36,6 @@ dev = [
 ]
 notebooks = [
     "jupyterlab>=4.4",
-    "matplotlib>=3.10",
 ]
 
 [build-system]

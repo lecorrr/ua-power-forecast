@@ -18,7 +18,7 @@ import pandas as pd
 import requests
 
 from ua_power_forecast import __version__, checks, records
-from ua_power_forecast.analysis import run_summaries
+from ua_power_forecast.analysis import find_run, read_run, run_summaries
 from ua_power_forecast.backtest import (
     PERIODS,
     TEST,
@@ -235,6 +235,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="delivery day (default: the day after the last Ukrainian price in the data)",
     )
     _add_run_options(forecast, "the models also forecast")
+    report = commands.add_parser(
+        "report", help="write the client report from the newest saved run of the chosen models"
+    )
+    report.add_argument(
+        "--period",
+        choices=("validation", "test"),
+        default="validation",
+        help="whose newest run to report on (default: validation)",
+    )
+    report.add_argument(
+        "--week",
+        type=_date,
+        default=None,
+        help="first day of the sample week (default: the run's last week, Monday to Sunday)",
+    )
+    report.add_argument(
+        "--out",
+        type=Path,
+        default=None,
+        help="new folder to write into (default: data/reports/<time>-<period>)",
+    )
     return parser
 
 
@@ -592,6 +613,20 @@ def _forecast(args: argparse.Namespace, store: DataStore, services: Services) ->
     return 0
 
 
+def _report(args: argparse.Namespace, store: DataStore, services: Services) -> int:
+    # Imported here so that only this command loads matplotlib.
+    from ua_power_forecast.report import REQUIRED, report_facts, write_report
+
+    folder = find_run(store.root / "backtests", args.period, REQUIRED)
+    forecasts, record = read_run(folder)
+    facts = report_facts(forecasts, record, run=folder.name, week=args.week)
+    now = services.now()
+    out = args.out or store.root / "reports" / f"{now:%Y%m%dT%H%M%SZ}-{args.period}"
+    written = write_report(out, facts, written=now.astimezone(KYIV).date())
+    print(f"wrote {written / 'report.md'} and report.html from run {folder.name}")
+    return 0
+
+
 def _duration(seconds: object) -> str:
     if not isinstance(seconds, int | float) or pd.isna(seconds):
         return "-"
@@ -646,6 +681,7 @@ def run(argv: Sequence[str] | None = None, services: Services | None = None) -> 
         "pack": lambda: _pack(args, store),
         "backtest": lambda: _backtest(args, store, services),
         "forecast": lambda: _forecast(args, store, services),
+        "report": lambda: _report(args, store, services),
     }
     try:
         return commands[args.command]()
