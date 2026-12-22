@@ -94,7 +94,8 @@ def find_run(backtests: Path, period: str, models: Sequence[str]) -> Path:
         if set(models) <= scored:
             return folder
     raise BacktestError(
-        f"no saved {period} run in {backtests} scored {', '.join(models)}; run `uapf backtest`"
+        f"no saved {period} run in {backtests} scored {', '.join(models)}; "
+        f"run `uapf backtest --period {period} --models all`"
     )
 
 

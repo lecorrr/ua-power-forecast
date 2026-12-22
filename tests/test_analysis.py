@@ -94,7 +94,11 @@ def test_the_newest_run_that_scored_the_models_is_found_and_read(tmp_path: Path)
     assert find_run(tmp_path, "validation", ["cap_gbm", "gbm+cap+cqr"]).name == (
         "20261218T150000Z-validation"
     )
-    with pytest.raises(BacktestError, match=r"no saved validation run in .* scored lear"):
+    # Not `uapf backtest` alone, which leaves the networks out.
+    advice = "run `uapf backtest --period validation --models all`"
+    with pytest.raises(
+        BacktestError, match=rf"no saved validation run in .* scored lear; {advice}"
+    ):
         find_run(tmp_path, "validation", ["lear"])
 
 
