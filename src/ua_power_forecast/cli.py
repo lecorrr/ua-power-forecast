@@ -54,13 +54,14 @@ from ua_power_forecast.evaluation import (
 from ua_power_forecast.forecast import forecast_day, forecast_lines, save_forecast
 from ua_power_forecast.models import (
     AVERAGED,
+    AVERAGED_RANGES,
     CAP_BASELINE,
     CAP_CLASSIFIER,
     CAP_FORECASTERS,
     DEFAULT_MODELS,
     FORECASTERS,
     MODEL_NAMES,
-    NETWORKS,
+    NEURAL,
     RANGE_BASELINE,
     RANGE_FAMILIES,
 )
@@ -70,6 +71,7 @@ from ua_power_forecast.ranges import (
     CALIBRATED_SUFFIX,
     CALIBRATION_DAYS,
     RANGES,
+    averaged_quantiles,
     calibrated,
     cap_aware_quantiles,
     family_models,
@@ -225,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=list(DEFAULT_MODELS),
         help=(
             f"comma-separated models (default {','.join(DEFAULT_MODELS)}), or `all` to add the "
-            f"neural networks {','.join(NETWORKS)}, which need PyTorch (`uv sync --extra "
+            f"neural networks {','.join(NEURAL)}, which need PyTorch (`uv sync --extra "
             f"neural`). naive is always run, {CAP_BASELINE} with any other cap model and "
             f"{RANGE_BASELINE} with any other range family. The mean of "
             f"{' and '.join(AVERAGED)} is also scored when both run, as {'+'.join(AVERAGED)}. "
@@ -401,8 +403,9 @@ def _with_average(results: pd.DataFrame, names: list[str]) -> tuple[pd.DataFrame
     them ran."""
     if not set(AVERAGED) <= set(names):
         return results, names
-    mean = averaged(results, AVERAGED)
-    return pd.concat([results, mean], ignore_index=True), [*names, mean["model"].iloc[0]]
+    name = "+".join(AVERAGED)
+    mean = averaged(results, AVERAGED, name)
+    return pd.concat([results, mean], ignore_index=True), [*names, name]
 
 
 def _with_cap_aware(
@@ -442,12 +445,20 @@ def _warm_up(
 def _range_families(
     results: pd.DataFrame, range_names: list[str], cap_names: list[str], calibration_days: int
 ) -> tuple[pd.DataFrame, dict[str, dict[float, str]]]:
-    """Results with the cap-aware versions of the fitted range families added when the cap
-    classifier ran, then the calibrated versions of all of those; and each family's models."""
+    """Results with the mean of the AVERAGED_RANGES added as a family when both ran, then the
+    cap-aware versions of the fitted families when the cap classifier ran, then the calibrated
+    versions of all of those; and each family's models."""
     baseline = RANGE_FAMILIES[RANGE_BASELINE][0]
     families = {
         RANGE_FAMILIES[name][0]: family_models(RANGE_FAMILIES[name][0]) for name in range_names
     }
+    if set(AVERAGED_RANGES) <= set(range_names):
+        members = [RANGE_FAMILIES[name][0] for name in AVERAGED_RANGES]
+        mean = "+".join(members)
+        results = pd.concat(
+            [results, averaged_quantiles(results, members, mean)], ignore_index=True
+        )
+        families[mean] = family_models(mean)
     fitted = [family for family in families if family != baseline]
     if CAP_CLASSIFIER in cap_names:
         for family in list(fitted):
@@ -500,13 +511,13 @@ def _range_scores(
     hours = int(table["hours"].iloc[0])
     lines = [
         f"price ranges over {hours:,} hours, from five quantiles of each hour's price:",
-        f"{'family':<14}{'cover 50%':>10}{'width 50%':>11}{'cover 90%':>10}{'width 90%':>11}"
+        f"{'family':<16}{'cover 50%':>10}{'width 50%':>11}{'cover 90%':>10}{'width 90%':>11}"
         f"{'Winkler 90%':>13}{'pinball':>9}  p (beats {baseline})",
     ]
     for scored, row in table.iterrows():
         p_value = f"{p_values[str(scored)]:.3f}" if str(scored) in p_values else "-"
         lines.append(
-            f"{scored!s:<14}{row['cover_50']:>10.1%}{row['width_50']:>11,.0f}"
+            f"{scored!s:<16}{row['cover_50']:>10.1%}{row['width_50']:>11,.0f}"
             f"{row['cover_90']:>10.1%}{row['width_90']:>11,.0f}{row['winkler_90']:>13,.0f}"
             f"{row['pinball']:>9.1f}  {p_value}"
         )
@@ -533,7 +544,7 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
     window = backtest_window(PERIODS[args.period], args.since, args.until)
     days = window.days()
     names, cap_names, range_names = _selected(args.models)
-    if NETWORKS.keys() & set(names):
+    if {*names, *range_names} & set(NEURAL):
         training_module()  # so that a missing PyTorch stops the run before it starts
     models = [FORECASTERS[name] for name in names] + [CAP_FORECASTERS[name] for name in cap_names]
     models += [model for name in range_names for model in RANGE_FAMILIES[name][1]]

@@ -1,10 +1,13 @@
 """Price ranges: five quantiles of each hour's price, from which the 50% and 90% ranges come.
 
-A range family is five models, one per quantile, named `<family>_q05` to `<family>_q95`:
+A range family is five forecasts, one per quantile, named `<family>_q05` to `<family>_q95`:
 
 - `naive`: the naive forecast plus that quantile of its own errors at the same clock hour over
   the last 56 days, the usual baseline for forecasts of ranges;
-- `gbm`: the trees of `gbm.Gbm` fitted with the quantile loss, one model per quantile.
+- `gbm`: the trees of `gbm.Gbm` fitted with the quantile loss, one model per quantile;
+- `mlp`: the network of `networks.HourNetwork`, trained on the five quantiles at once.
+
+`averaged_quantiles` makes a family of the mean of others, quantile by quantile (`gbm+mlp`).
 
 `cap_aware_quantiles` makes a family respect the caps, as `cap_aware` does a point forecast:
 each quantile kept within the hour's caps, the τ-quantile set to the maximum cap where the cap
@@ -23,13 +26,14 @@ forecasts the days before its first (`warm_up_days`).
 from __future__ import annotations
 
 import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
 
+from ua_power_forecast.backtest import averaged
 from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cap_hits import CAP_AWARE_SUFFIX
 from ua_power_forecast.cutoff import Information
@@ -80,6 +84,16 @@ class NaiveQuantile:
             np.where(counted >= self.window / 2, point + spread, np.nan), index=list(CLOCK_HOURS)
         )
         return information.target["local_hour"].map(by_hour).to_numpy(dtype=float)
+
+
+def averaged_quantiles(results: pd.DataFrame, families: Sequence[str], name: str) -> pd.DataFrame:
+    """The mean of several families' forecasts in backtest results, quantile by quantile, as the
+    rows of a family called `name`."""
+    means = [
+        averaged(results, [quantile_name(family, q) for family in families], quantile_name(name, q))
+        for q in QUANTILES
+    ]
+    return pd.concat(means, ignore_index=True)
 
 
 def cap_aware_quantiles(results: pd.DataFrame, family: str, classifier: str) -> pd.DataFrame:

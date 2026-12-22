@@ -127,11 +127,11 @@ def test_the_average_of_models_is_their_mean_hour_by_hour(spring: pd.DataFrame) 
         np.nan
     )
 
-    mean = averaged(results, ("naive_d1", "naive_d7"))
+    mean = averaged(results, ("naive_d1", "naive_d7"), "both")
 
     by_model = {name: rows.reset_index(drop=True) for name, rows in results.groupby("model")}
     assert list(mean.columns) == list(RESULT_COLUMNS)
-    assert set(mean["model"]) == {"naive_d1+naive_d7"}
+    assert set(mean["model"]) == {"both"}
     expected = (by_model["naive_d1"]["forecast"] + by_model["naive_d7"]["forecast"]) / 2
     np.testing.assert_allclose(mean["forecast"], expected)
     assert list(np.flatnonzero(mean["forecast"].isna())) == [5]
@@ -142,7 +142,7 @@ def test_an_average_of_a_model_that_did_not_run_is_refused(spring: pd.DataFrame)
     results = run_backtest(spring, [BASELINES["naive"]], [date(2026, 3, 28)])
 
     with pytest.raises(BacktestError, match="no forecasts from mlp in these results"):
-        averaged(results, ("naive", "mlp"))
+        averaged(results, ("naive", "mlp"), "both")
 
 
 def test_a_run_is_saved_whole_or_not_at_all(tmp_path: Path, spring: pd.DataFrame) -> None:
@@ -246,7 +246,7 @@ def test_an_unknown_model_is_refused_with_the_known_ones(
         backtest(DataStore(tmp_path / "data"), "--models", "naive,arima")
     assert (
         "models must be 'all' or come from naive,naive_d1,naive_d7,lear,gbm,gbm_level,dnn,mlp,"
-        "gru,cap_base_rate,cap_gbm,naive_range,gbm_range" in capsys.readouterr().err
+        "gru,cap_base_rate,cap_gbm,naive_range,gbm_range,mlp_range" in capsys.readouterr().err
     )
 
 
@@ -318,6 +318,22 @@ def test_with_the_classifier_the_fitted_models_are_scored_cap_aware_as_well(
     assert (aware["forecast"] <= aware["cap_max_uah"]).all()
 
 
+def test_a_model_can_give_several_sets_of_values_at_once(spring: pd.DataFrame) -> None:
+    @dataclass(frozen=True)
+    class Pair:
+        name: str = "pair"
+
+        def forecast(self, information: Information) -> dict[str, np.ndarray]:
+            hours = information.target["local_hour"].to_numpy(dtype=float)
+            return {"pair_low": hours, "pair_high": hours + 100}
+
+    results = run_backtest(spring, [Pair()], [date(2026, 3, 28)])
+
+    wide = results.pivot(index="hour_index", columns="model", values="forecast")
+    assert list(wide.columns) == ["pair_high", "pair_low"]
+    np.testing.assert_array_equal(wide["pair_high"] - wide["pair_low"], np.full(24, 100.0))
+
+
 def test_the_trees_and_the_network_are_also_scored_as_their_mean(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -360,7 +376,7 @@ def test_without_pytorch_a_run_with_a_network_stops_before_it_starts(
 def test_the_networks_run_only_when_asked_for() -> None:
     parser = cli.build_parser()
 
-    assert not models.NETWORKS.keys() & set(parser.parse_args(["backtest"]).models)
+    assert not set(models.NEURAL) & set(parser.parse_args(["backtest"]).models)
     assert parser.parse_args(["backtest", "--models", "all"]).models == list(models.MODEL_NAMES)
 
 

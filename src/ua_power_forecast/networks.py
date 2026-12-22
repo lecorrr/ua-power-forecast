@@ -19,6 +19,9 @@ are; one that is missing counts as its median.
 forecasting the change, and in its settings: the paper searched for them on four years of
 history, and here a handful were compared on the validation year.
 
+`mlp` also comes as a range family: `RangeNetwork` trains the same network on five quantiles of
+the price at once, with the pinball loss.
+
 This module prepares the data and works without PyTorch; `training` holds the networks.
 """
 
@@ -44,6 +47,7 @@ from ua_power_forecast.features import (
     require_window,
 )
 from ua_power_forecast.lear import BINARY_INPUTS, lear_inputs
+from ua_power_forecast.ranges import QUANTILES, quantile_name
 
 DAY = len(CLOCK_HOURS)
 # Three years. The prices start in 2023, so for the validation year this is all of them.
@@ -74,10 +78,13 @@ class Plan:
     weight_decay: float = 1e-2
     networks: int = 3  # from different starting weights; the forecast is their mean
     seed: int = 0
+    quantiles: tuple[float, ...] = (0.5,)  # of the price, which one network forecasts together
 
     def __post_init__(self) -> None:
         if min(self.passes, self.days_per_step, self.networks) < 1:
             raise ValueError("a plan needs at least one pass, one day per step and one network")
+        if not self.quantiles or not all(0 < quantile < 1 for quantile in self.quantiles):
+            raise ValueError(f"quantiles must lie between 0 and 1; got {self.quantiles}")
 
 
 def training_module() -> ModuleType:
@@ -138,7 +145,8 @@ def _forecast(
     yesterday: np.ndarray,
     plan: Plan,
 ) -> np.ndarray:
-    """Yesterday's price plus the change forecast for it, for each clock hour.
+    """Yesterday's price plus the change forecast for it, a row per clock hour and a column per
+    quantile of the plan.
 
     The last row of `inputs` is the forecast day; the rows before it, one per row of `changes`,
     are the days to learn from. Empty when fewer than MIN_DAYS of them have all their prices.
@@ -146,20 +154,20 @@ def _forecast(
     """
     known = ~np.isnan(changes).any(axis=1)
     if known.sum() < MIN_DAYS:
-        return np.full(DAY, np.nan)
+        return np.full((DAY, len(plan.quantiles)), np.nan)
     training = training_module()
     size = MAD_TO_SD * float(np.median(np.abs(changes[known])))
     targets = np.arcsinh(changes[known] / size)
     output: np.ndarray = training.fit_and_forecast(
         lambda: build(training), inputs[:-1][known], targets, inputs[-1], plan
     )
-    return np.asarray(yesterday + np.sinh(output) * size, dtype=float)
+    return np.asarray(yesterday[:, None] + np.sinh(output) * size, dtype=float)
 
 
 def _on_the_clock(information: Information, by_clock_hour: np.ndarray) -> np.ndarray:
-    """One value per hour of the forecast day, clock changes included."""
-    values = pd.Series(by_clock_hour, index=list(CLOCK_HOURS))
-    return information.target["local_hour"].map(values).to_numpy(dtype=float)
+    """The row of its clock hour for each hour of the forecast day, clock changes included."""
+    rows: np.ndarray = by_clock_hour[information.target["local_hour"].to_numpy(dtype=int)]
+    return rows
 
 
 @dataclass(frozen=True)
@@ -190,7 +198,8 @@ class DayNetwork:
             prices.iloc[-1].to_numpy(dtype=float),
             self.plan,
         )
-        return _on_the_clock(information, by_clock_hour)
+        (forecast,) = _on_the_clock(information, by_clock_hour).T
+        return np.asarray(forecast, dtype=float)
 
 
 @dataclass(frozen=True)
@@ -211,6 +220,11 @@ class HourNetwork:
         require_window(self.window)
 
     def forecast(self, information: Information) -> np.ndarray:
+        (forecast,) = self.by_quantile(information).T
+        return np.asarray(forecast, dtype=float)
+
+    def by_quantile(self, information: Information) -> np.ndarray:
+        """The plan's quantiles of each hour's price: a row per hour, a column per quantile."""
         rows = cap_rows(information, self.weather, self.neighbours)
         days = pd.Index(rows.index.get_level_values("local_date"))
         rows = rows.loc[np.asarray(days >= information.day - timedelta(days=self.window))]
@@ -227,6 +241,22 @@ class HourNetwork:
         return _on_the_clock(information, by_clock_hour)
 
     def _build(self, training: ModuleType, width: int) -> object:
+        outputs = len(self.plan.quantiles)
         if self.recurrent is None:
-            return training.feed_forward(width, self.hidden, 1, self.dropout)
-        return training.HourReader(width, self.recurrent, self.hidden, self.dropout)
+            return training.feed_forward(width, self.hidden, outputs, self.dropout)
+        return training.HourReader(width, self.recurrent, self.hidden, outputs, self.dropout)
+
+
+@dataclass(frozen=True)
+class RangeNetwork:
+    """The five quantiles of a range family, `<family>_q05` to `<family>_q95`, from one network
+    trained on all of them at once, which takes no longer than the median alone."""
+
+    name: str = "mlp_range"
+    family: str = "mlp"
+    network: HourNetwork = HourNetwork(plan=Plan(quantiles=QUANTILES))
+
+    def forecast(self, information: Information) -> dict[str, np.ndarray]:
+        columns = self.network.by_quantile(information).T
+        names = [quantile_name(self.family, quantile) for quantile in self.network.plan.quantiles]
+        return dict(zip(names, columns, strict=True))

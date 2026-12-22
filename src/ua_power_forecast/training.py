@@ -3,8 +3,9 @@
 PyTorch is an optional extra (`neural`), so `networks` loads this module when a network is first
 used and everything else works without it.
 
-Every network is trained the same way: on the absolute error, with AdamW under a learning rate
-that rises and falls once, for a fixed number of passes over the training days. The forecast is
+Every network is trained the same way: on the pinball loss of the quantiles it aims at, which
+for the median alone is the absolute error, with AdamW under a learning rate that rises and
+falls once, for a fixed number of passes over the training days. The forecast is
 the mean of a few networks that start from different weights: hour by hour they disagree, and
 their mean is a little closer to the prices than any one of them.
 
@@ -52,11 +53,13 @@ class HourReader(nn.Module):
     """Reads the hours of a day in order, forwards and backwards, and then forecasts each from
     what it read and from the hour's own inputs."""
 
-    def __init__(self, inputs: int, size: int, hidden: Sequence[int], dropout: float) -> None:
+    def __init__(
+        self, inputs: int, size: int, hidden: Sequence[int], outputs: int, dropout: float
+    ) -> None:
         super().__init__()
         self.reader = nn.GRU(inputs, size, batch_first=True, bidirectional=True)
         self.dropout = nn.Dropout(dropout)
-        self.decide = feed_forward(2 * size + inputs, hidden, 1, dropout)
+        self.decide = feed_forward(2 * size + inputs, hidden, outputs, dropout)
 
     def forward(self, hours: torch.Tensor) -> torch.Tensor:
         read, _ = self.reader(hours)
@@ -65,6 +68,7 @@ class HourReader(nn.Module):
 
 
 def _train(network: nn.Module, inputs: torch.Tensor, targets: torch.Tensor, plan: Plan) -> None:
+    quantiles = torch.tensor(plan.quantiles)
     optimizer = torch.optim.AdamW(
         network.parameters(), lr=plan.learning_rate, weight_decay=plan.weight_decay
     )
@@ -76,8 +80,11 @@ def _train(network: nn.Module, inputs: torch.Tensor, targets: torch.Tensor, plan
     for _ in range(plan.passes):
         for days in torch.split(torch.randperm(len(inputs)), plan.days_per_step):
             optimizer.zero_grad()
-            error = (network(inputs[days]) - targets[days]).abs().mean()
-            error.backward()
+            forecast = network(inputs[days]).reshape(*targets[days].shape, len(quantiles))
+            miss = targets[days][..., None] - forecast
+            # Twice the pinball loss, so that for the median it is the absolute error.
+            error: torch.Tensor = 2 * torch.maximum(quantiles * miss, (quantiles - 1) * miss)
+            error.mean().backward()
             nn.utils.clip_grad_norm_(network.parameters(), MAX_GRADIENT)
             optimizer.step()
             schedule.step()
@@ -91,8 +98,9 @@ def fit_and_forecast(
     today: np.ndarray,
     plan: Plan,
 ) -> np.ndarray:
-    """The values forecast from `today` by networks from `build`, trained on `inputs` and
-    `targets`, both with one row per day."""
+    """What networks from `build` forecast from `today`, trained on `inputs` and `targets`, both
+    with one row per day: a row per target and a column per quantile of the plan. A network's
+    outputs are the quantiles of the first target, then those of the second, and so on."""
     # Checked here because nothing would say so later: the gradient of |NaN| is 0 in PyTorch, so
     # a network learns nothing from such a target and still gives a forecast.
     if not all(np.isfinite(values).all() for values in (inputs, targets, today)):
@@ -116,4 +124,4 @@ def fit_and_forecast(
                 outputs.append(output.clamp(y.min(), y.max()).numpy().astype(float))
     finally:
         torch.set_num_threads(threads)
-    return np.asarray(np.mean(outputs, axis=0), dtype=float)
+    return np.asarray(np.mean(outputs, axis=0), dtype=float).reshape(-1, len(plan.quantiles))

@@ -5,7 +5,9 @@ from __future__ import annotations
 import sys
 from dataclasses import replace
 from datetime import date, timedelta
+from statistics import NormalDist
 from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -20,7 +22,15 @@ from ua_power_forecast.cutoff import information_at
 from ua_power_forecast.errors import ConfigError, ForecastError
 from ua_power_forecast.evaluation import summary
 from ua_power_forecast.features import MIN_DAYS
-from ua_power_forecast.networks import DayNetwork, HourNetwork, Plan, day_inputs, hour_inputs
+from ua_power_forecast.networks import (
+    DayNetwork,
+    HourNetwork,
+    Plan,
+    RangeNetwork,
+    day_inputs,
+    hour_inputs,
+)
+from ua_power_forecast.ranges import QUANTILES
 
 # One small network instead of three, to keep the tests quick; the code path is the same.
 QUICK = Plan(passes=20, learning_rate=1e-2, networks=1)
@@ -108,15 +118,15 @@ def test_the_day_networks_inputs_are_scaled_and_a_constant_one_is_left_out() -> 
 
 
 class LastChangeAgain:
-    """Stands in for `training`: forecasts the last of the targets it is given."""
+    """Stands in for `training`: forecasts the last of the targets it is given, for every
+    quantile."""
 
     @staticmethod
     def fit_and_forecast(
         build: object, inputs: np.ndarray, targets: np.ndarray, today: np.ndarray, plan: Plan
     ) -> np.ndarray:
         assert len(inputs) == len(targets)
-        last: np.ndarray = targets[-1]
-        return last
+        return np.tile(targets[-1][:, None], len(plan.quantiles))
 
 
 @each_network
@@ -160,8 +170,16 @@ def test_a_window_too_short_to_learn_from_is_refused(model: DayNetwork | HourNet
 
 @pytest.mark.parametrize("setting", ["passes", "days_per_step", "networks"])
 def test_a_plan_that_trains_nothing_is_refused(setting: str) -> None:
+    changes: dict[str, Any] = {setting: 0}
+
     with pytest.raises(ValueError, match="at least one pass, one day per step and one network"):
-        Plan(**{setting: 0})
+        Plan(**changes)
+
+
+@pytest.mark.parametrize("quantiles", [(), (0.5, 1.0), (0.0,)])
+def test_quantiles_must_lie_between_0_and_1(quantiles: tuple[float, ...]) -> None:
+    with pytest.raises(ValueError, match="quantiles must lie between 0 and 1"):
+        Plan(quantiles=quantiles)
 
 
 # -- the training -----------------------------------------------------------------------------
@@ -187,6 +205,21 @@ def test_a_network_learns_from_the_weather_what_earlier_prices_cannot_tell(
     results = run_backtest(sunny_history, [BASELINES["naive"], model], WEEK)
 
     assert summary(results, ["naive", model.name], baseline="naive")["rmae"][model.name] < 0.8
+
+
+def test_the_networks_ranges_are_five_quantiles_around_its_forecast(
+    training: ModuleType, sunny_history: pd.DataFrame
+) -> None:
+    network = HourNetwork(hidden=(16, 16), plan=replace(QUICK, quantiles=QUANTILES))
+
+    results = run_backtest(sunny_history, [RangeNetwork(network=network)], WEEK)
+
+    wide = results.pivot(index="hour_utc", columns="model", values="forecast")
+    assert list(wide.columns) == [f"mlp_q{level}" for level in ("05", "25", "50", "75", "95")]
+    actual = results.drop_duplicates("hour_utc").set_index("hour_utc")["actual"]
+    held = ((wide["mlp_q05"] <= actual) & (actual <= wide["mlp_q95"])).mean()
+    assert 0.7 < held < 1
+    assert (wide["mlp_q05"] < wide["mlp_q95"]).mean() > 0.99
 
 
 @each_network
@@ -274,7 +307,27 @@ def test_the_training_fits_a_pattern_that_bends(training: ModuleType) -> None:
         plan,
     )
 
-    np.testing.assert_allclose(forecast, [0.6, 0.7], atol=0.05)
+    np.testing.assert_allclose(forecast, [[0.6], [0.7]], atol=0.05)
+
+
+def test_the_networks_quantiles_are_those_of_the_targets(training: ModuleType) -> None:
+    rng = np.random.default_rng(4)
+    inputs = rng.integers(0, 2, size=(4000, 1)).astype(float)
+    # Around 0 with a spread of 1 when the input is 0, around 5 with a spread of 3 when it is 1.
+    noise = rng.normal(size=(4000, 2))
+    targets = 5 * inputs + (1 + 2 * inputs) * noise
+    quantiles = (0.05, 0.5, 0.95)
+
+    forecast = training.fit_and_forecast(
+        lambda: training.feed_forward(1, (32,), 6, dropout=0.0),
+        inputs,
+        targets,
+        np.array([1.0]),
+        Plan(passes=20, days_per_step=100, learning_rate=1e-2, networks=1, quantiles=quantiles),
+    )
+
+    expected = [5 + 3 * NormalDist().inv_cdf(q) for q in quantiles]
+    np.testing.assert_allclose(forecast, [expected, expected], atol=0.5)
 
 
 def test_a_network_forecasts_nothing_beyond_what_it_learned_from(training: ModuleType) -> None:
@@ -289,7 +342,7 @@ def test_a_network_forecasts_nothing_beyond_what_it_learned_from(training: Modul
             np.array([today]),
             Plan(passes=20, learning_rate=1e-2, networks=2),
         )
-        return float(output[0])
+        return float(output[0, 0])
 
     assert forecast(0.5) == pytest.approx(1.5, abs=0.1)
     assert forecast(20.0) == pytest.approx(targets.max())
@@ -308,7 +361,7 @@ def test_dropout_is_for_the_training_only(training: ModuleType) -> None:
 
     with torch.no_grad():
         whole = network.eval()(torch.tensor(inputs[:1], dtype=torch.float32))
-    assert float(forecast[0]) == pytest.approx(float(whole[0, 0]), rel=1e-6)
+    assert float(forecast[0, 0]) == pytest.approx(float(whole[0, 0]), rel=1e-6)
 
 
 def test_several_networks_forecast_their_mean(training: ModuleType) -> None:
@@ -322,7 +375,7 @@ def test_several_networks_forecast_their_mean(training: ModuleType) -> None:
             inputs[0],
             Plan(passes=2, networks=networks, seed=seed),
         )
-        return float(output[0])
+        return float(output[0, 0])
 
     first, second = forecast(1, seed=5), forecast(1, seed=6)
     assert first != second
@@ -364,7 +417,7 @@ def test_only_the_recurrent_network_reads_the_other_hours(training: ModuleType) 
         return {hour for hour in range(24) if abs(float(difference[hour])) > 1e-6}
 
     assert moved(training.feed_forward(5, (8,), 1, dropout=0.1)) == {10}
-    assert {9, 10, 11} <= moved(training.HourReader(5, 8, (8,), dropout=0.1))
+    assert {9, 10, 11} <= moved(training.HourReader(5, 8, (8,), 1, dropout=0.1))
 
 
 def test_training_that_diverges_is_an_error_not_a_missing_forecast(training: ModuleType) -> None:

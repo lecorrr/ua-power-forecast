@@ -41,12 +41,13 @@ RESULT_COLUMNS = (
 
 
 class Forecaster(Protocol):
-    """A model as the backtest sees it: one value per hour of `information.target`."""
+    """A model as the backtest sees it: one value per hour of `information.target`, saved under
+    the model's name, or several sets of them by the names to save them under."""
 
     @property
     def name(self) -> str: ...
 
-    def forecast(self, information: Information) -> np.ndarray: ...
+    def forecast(self, information: Information) -> np.ndarray | Mapping[str, np.ndarray]: ...
 
 
 @dataclass(frozen=True)
@@ -96,15 +97,17 @@ def _forecast_days(
             ],
         ].rename(columns={"price_uah": "actual"})
         for forecaster in forecasters:
-            values = np.asarray(forecaster.forecast(information), dtype=float)
-            if values.shape != (len(hours),):
-                raise BacktestError(
-                    f"{forecaster.name} gave {values.size} values for the {len(hours)} hours "
-                    f"of {day}"
-                )
-            if np.isinf(values).any():
-                raise BacktestError(f"{forecaster.name} gave an infinite forecast for {day}")
-            frames.append(hours.assign(model=forecaster.name, forecast=values))
+            given = forecaster.forecast(information)
+            named = given if isinstance(given, Mapping) else {forecaster.name: given}
+            for name, forecast in named.items():
+                values = np.asarray(forecast, dtype=float)
+                if values.shape != (len(hours),):
+                    raise BacktestError(
+                        f"{name} gave {values.size} values for the {len(hours)} hours of {day}"
+                    )
+                if np.isinf(values).any():
+                    raise BacktestError(f"{name} gave an infinite forecast for {day}")
+                frames.append(hours.assign(model=name, forecast=values))
     return frames
 
 
@@ -152,14 +155,14 @@ def run_backtest(
     return pd.concat(frames, ignore_index=True)[list(RESULT_COLUMNS)]
 
 
-def averaged(results: pd.DataFrame, models: Sequence[str]) -> pd.DataFrame:
-    """The mean of the forecasts of `models` in backtest results, as rows named after them,
-    `a+b`. An hour that one of them has no forecast for has none here."""
+def averaged(results: pd.DataFrame, models: Sequence[str], name: str) -> pd.DataFrame:
+    """The mean of the forecasts of `models` in backtest results, as rows named `name`. An hour
+    that one of them has no forecast for has none here."""
     require_models(results, models)
     forecasts = results.pivot(index="hour_utc", columns="model", values="forecast")
     mean = forecasts[list(models)].mean(axis=1, skipna=False)
     rows = results.loc[results["model"] == models[0]]
-    return rows.assign(model="+".join(models), forecast=rows["hour_utc"].map(mean))
+    return rows.assign(model=name, forecast=rows["hour_utc"].map(mean))
 
 
 def save_run(folder: Path, results: pd.DataFrame, record: Mapping[str, object]) -> Path:

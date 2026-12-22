@@ -79,9 +79,10 @@ module = ["torch", "torch.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# So that this module passes with PyTorch installed and without.
+# So that this module passes with PyTorch, which leaves some of its methods untyped, and without.
 module = "ua_power_forecast.training"
 disallow_subclassing_any = false
+disallow_untyped_calls = false
 warn_return_any = false
 
 [tool.pytest.ini_options]
