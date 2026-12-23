@@ -31,6 +31,7 @@
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, the mean of several models, saved runs, the test ledger | `cutoff`, `errors`, `evaluation`, `store` |
 | `models` | Every model the commands can run, by the name the command line uses | `backtest`, `baselines`, `cap_hits`, `gbm`, `lear`, `networks`, `ranges` |
 | `forecast` | One delivery day with the chosen models: the inputs it needs, the forecast, its text and files | `backtest`, `cap_hits`, `cutoff`, `errors`, `features`, `models`, `ranges`, `store` |
+| `track` | The live record: forecasts saved before their auction closed, against the prices that came | `baselines`, `cutoff`, `models` |
 | `report` | The client report from a saved run: its figures, its text, Markdown and HTML | `cap_hits`, `charts`, `contracts`, `errors`, `evaluation`, `forecast`, `models`, `store` |
 | `charts` | The client report's charts as PNG files | `contracts` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
@@ -372,6 +373,10 @@ Ukrainian price:
 - **The test year.** A forecast learns from every earlier day, the test year included, as a
   model in service would. It shows no score for those days, so it is not a use of the test year
   and does not go into the ledger.
+- **The live record.** `uapf forecasts` scores the forecasts made before their auction closed, once
+  the prices are in, next to the naive forecast; a day forecast more than once counts by the last
+  of them. Replays are left out: the backtest scores past days, and scoring replays here would be
+  a way to look at the test year that its ledger does not see.
 - **What it keeps.** `data/forecasts/<time>-<day>/` holds `forecast.csv`, prices rounded to the
   kopiyka, and `forecast.json`, the record: the day and its close, whether the forecast was made
   after the close, the last price day, the days it calibrated on, every model's settings, the

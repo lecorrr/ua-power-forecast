@@ -50,6 +50,7 @@ uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the 
 uv run uapf backtest --models all   # every model over the validation year, scored and saved
 uv run uapf runs              # the saved runs, newest first
 uv run uapf forecast          # the next delivery day: forecast, ranges and chance of the cap
+uv run uapf forecasts         # the forecasts made before their auctions, and how they did
 uv run uapf report            # the client report from the newest validation run
 ```
 
@@ -157,6 +158,10 @@ in `data/forecasts/`. When the prices of the day before, the weather forecasts f
 its maximum cap are missing, it names them and the command that fetches them; when only some
 hours lack a weather forecast, it says which and forecasts them all the same. On the same machine,
 a replayed day gives exactly the numbers the backtest scored for it.
+
+`uapf forecasts` keeps the live record. It lists the forecasts that were made before their
+auctions closed and, once the prices are fetched and built, how far each one missed, how far the
+naive forecast did, and how many prices its ranges held. Replays of past days are left out.
 
 ## The client report
 

@@ -87,6 +87,7 @@ from ua_power_forecast.ranges import (
 from ua_power_forecast.sources import entsoe, nbu, open_meteo
 from ua_power_forecast.sources.http import FetchOptions
 from ua_power_forecast.store import DataStore
+from ua_power_forecast.track import live_forecasts, overall
 
 log = logging.getLogger("ua_power_forecast")
 TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
@@ -259,6 +260,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="forecast with the trees alone, without the network, which needs PyTorch",
     )
     _add_run_options(forecast, "the models also forecast")
+    commands.add_parser(
+        "forecasts",
+        help="list the forecasts made before their auctions closed, and how they did",
+    )
     report = commands.add_parser(
         "report", help="write the client report from the newest saved run of the chosen models"
     )
@@ -693,6 +698,14 @@ def _duration(seconds: object) -> str:
     return f"{seconds / 60:.0f} min" if seconds < 7200 else f"{seconds / 3600:.1f} h"
 
 
+def _code_names(records: pd.DataFrame) -> list[str]:
+    """The start of each record's commit, with + when tracked files had changed since."""
+    return [
+        "-" if pd.isna(commit) else f"{commit:.7}{'+' if dirty else ''}"
+        for commit, dirty in zip(records["commit"], records["dirty"], strict=True)
+    ]
+
+
 def _runs(store: DataStore) -> int:
     backtests = store.root / "backtests"
     runs = run_summaries(backtests)
@@ -707,10 +720,7 @@ def _runs(store: DataStore) -> int:
         {
             "run": runs["run"],
             "days": runs["first_day"] + " to " + runs["last_day"],
-            "code": [
-                text(commit, "{:.7}") + ("+" if dirty else "")
-                for commit, dirty in zip(runs["commit"], runs["dirty"], strict=True)
-            ],
+            "code": _code_names(runs),
             "data": [text(sha, "{:.8}") for sha in runs["data"]],
             "time": [_duration(seconds) for seconds in runs["duration_s"]],
             "best model": [text(name) for name in runs["best_model"]],
@@ -725,6 +735,48 @@ def _runs(store: DataStore) -> int:
     return 0
 
 
+def _forecasts(store: DataStore) -> int:
+    folder = store.root / "forecasts"
+    if not store.has_table("hourly"):
+        raise ConfigError("there is no hourly table yet: fetch the prices, then run `uapf build`")
+    live = live_forecasts(folder, store.read_table("hourly"))
+    if live.empty:
+        print(f"no live forecasts in {folder}; run `uapf forecast` before an auction closes")
+        return 0
+
+    def text(value: float, pattern: str) -> str:
+        return "-" if pd.isna(value) else pattern.format(value)
+
+    made = live["created_utc"].dt.tz_convert(KYIV)
+    table = pd.DataFrame(
+        {
+            "day": live["day"],
+            "made, Kyiv time": made.dt.strftime("%Y-%m-%d %H:%M"),
+            "from": live["source"],
+            "code": _code_names(live),
+            "hours": live["hours"],
+            "MAE": [text(mae, "{:,.0f}") for mae in live["mae"]],
+            "naive": [text(mae, "{:,.0f}") for mae in live["naive_mae"]],
+            "50% held": [text(share, "{:.0%}") for share in live["held_50"]],
+            "90% held": [text(share, "{:.0%}") for share in live["held_90"]],
+        }
+    )
+    print(table.to_string(index=False))
+    scores = overall(live)
+    if scores:
+        print(
+            f"over {scores['days']} day{'s' if scores['days'] > 1 else ''}, by the last forecast "
+            f"before each close: MAE {scores['mae']:,.0f} against {scores['naive_mae']:,.0f} for "
+            f"the naive forecast; the 90% range held {scores['held_90']:.0%} of {scores['hours']} "
+            "prices"
+        )
+    waiting = sorted({str(day) for day in live.loc[live["hours"] == 0, "day"]})
+    if waiting:
+        days = ", ".join(waiting)
+        print(f"no prices yet for {days}: fetch them after the auction, then `uapf build`")
+    return 0
+
+
 def run(argv: Sequence[str] | None = None, services: Services | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -736,6 +788,7 @@ def run(argv: Sequence[str] | None = None, services: Services | None = None) -> 
         "build": lambda: _build(args, store),
         "check": lambda: _check(store),
         "runs": lambda: _runs(store),
+        "forecasts": lambda: _forecasts(store),
         "pack": lambda: _pack(args, store),
         "backtest": lambda: _backtest(args, store, services),
         "forecast": lambda: _forecast(args, store, services),

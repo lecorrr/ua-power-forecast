@@ -93,6 +93,9 @@
   809.9 for the trees and 802.6 for the network, and its calibrated ranges a pinball loss of 252.0
   against 258.1. The notebook has new sections on the networks and on why averaging these two pays.
 - A run record lists the optional libraries that are installed.
+- `uapf forecasts` keeps the live record: the forecasts made before their auctions closed, and
+  once the prices are in, their error next to the naive forecast's and how often their ranges
+  held.
 - `uapf forecast` names the hours of the day that lack a weather forecast and keeps them in its
   record, and `uapf check` reports any empty hour at the end of the weather that the models read.
   Both had passed over a few missing hours.
