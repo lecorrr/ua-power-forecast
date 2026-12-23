@@ -6,7 +6,7 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import NoReturn
 
 import numpy as np
@@ -30,7 +30,8 @@ from ua_power_forecast.backtest import (
 )
 from ua_power_forecast.baselines import BASELINES, Naive
 from ua_power_forecast.cutoff import Information
-from ua_power_forecast.errors import BacktestError, StoreError
+from ua_power_forecast.errors import BacktestError, DatasetError, StoreError
+from ua_power_forecast.lear import Lear
 from ua_power_forecast.ranges import QUANTILES, NaiveQuantile, quantile_name
 from ua_power_forecast.store import DataStore
 
@@ -65,6 +66,30 @@ def test_splitting_the_days_across_processes_gives_the_same_forecasts(
     split = run_backtest(spring, models, days, jobs=3)
 
     pd.testing.assert_frame_equal(alone, split)
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_progress_is_told_day_by_day(spring: pd.DataFrame, jobs: int) -> None:
+    days = Period("custom", date(2026, 3, 25), date(2026, 3, 31)).days()
+    told: list[int] = []
+
+    run_backtest(spring, [BASELINES["naive"]], days, jobs=jobs, progress=told.append)
+
+    assert told == [1, 2, 3, 4, 5, 6, 7]
+
+
+@pytest.mark.parametrize("jobs", [1, 2])
+def test_a_model_that_fails_stops_the_run_and_is_named_with_the_day(
+    spring: pd.DataFrame, jobs: int
+) -> None:
+    days = Period("custom", date(2026, 3, 1), date(2026, 3, 31)).days()
+    told: list[int] = []
+
+    with pytest.raises(DatasetError, match="LEAR needs the column 'price_eur_xx'") as failure:
+        run_backtest(spring, [Lear(neighbours=("xx",))], days, jobs=jobs, progress=told.append)
+
+    assert failure.value.__notes__ == ["lear failed on 2026-03-01"]
+    assert told == []
 
 
 def test_days_missing_from_the_table_are_refused_before_any_forecast(spring: pd.DataFrame) -> None:
@@ -193,6 +218,38 @@ def store_with_hourly(tmp_path: Path, first: date, last: date) -> DataStore:
 
 def backtest(store: DataStore, *args: str, now: datetime = NOW) -> int:
     return cli.run(["--data-dir", str(store.root), "backtest", *args], services=offline(now))
+
+
+def test_the_command_names_the_model_and_the_day_that_failed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = store_with_hourly(tmp_path, date(2024, 11, 1), date(2024, 12, 20))
+    store.write_table("hourly", store.read_table("hourly").drop(columns=["price_eur_hu"]))
+
+    days = ("--since", "2024-12-02", "--until", "2024-12-15")
+    assert backtest(store, *days, "--models", "lear", "--jobs", "1") == 1
+
+    message = capsys.readouterr().err.strip()
+    assert message.startswith("uapf: LEAR needs the column 'price_eur_hu'")
+    assert message.endswith("; lear failed on 2024-12-02")
+    assert not (store.root / "backtests").exists()
+
+
+def test_a_run_of_more_than_a_minute_logs_its_progress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = store_with_hourly(tmp_path, date(2024, 11, 1), date(2024, 12, 31))
+    clock = iter(range(0, 10_000, 20))  # every look at the clock finds it 20 s later
+    monkeypatch.setattr(cli, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    caplog.set_level("INFO")
+
+    days = ("--since", "2024-12-02", "--until", "2024-12-21")
+    assert backtest(store, *days, "--models", "naive", "--jobs", "1") == 0
+
+    lines = [line for line in caplog.messages if "of 20 days" in line]
+    # Days 2 and 4 come within the minute; after it, every tenth is two looks at the clock.
+    assert lines[:2] == ["6 of 20 days, 80 s", "8 of 20 days, 2 min"]
+    assert [line.split()[0] for line in lines] == ["6", "8", "10", "12", "14", "16", "18"]
 
 
 def test_backtest_prints_the_scores_and_saves_the_run(

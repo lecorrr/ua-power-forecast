@@ -93,6 +93,8 @@
   809.9 for the trees and 802.6 for the network, and its calibrated ranges a pinball loss of 252.0
   against 258.1. The notebook has new sections on the networks and on why averaging these two pays.
 - A run record lists the optional libraries that are installed.
+- A backtest stops at the day a model fails and names both. It used to report the failure only
+  after every other process had finished its share of the days. A long run logs its progress.
 - `uapf forecasts` keeps the live record: the forecasts made before their auctions closed, and
   once the prices are in, their error next to the naive forecast's and how often their ranges
   held.

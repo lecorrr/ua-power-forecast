@@ -116,9 +116,10 @@ model sees does not change.
   otherwise; `naive_d1` and `naive_d7` always repeat one day or one week earlier. Prices are
   matched by clock hour: a repeated autumn 03:00 is averaged, a skipped spring 03:00 takes the mean
   of its neighbours.
-- **Days in parallel.** `--jobs` splits the days into runs of consecutive days, one process
-  each, started fresh rather than forked, with one thread each for the numerical libraries; the
-  result is the same as with one process, and a test checks that.
+- **Days in parallel.** With `--jobs`, that many processes share the days, started fresh rather
+  than forked, with one thread each for the numerical libraries; the result is the same as with
+  one process, and a test checks that. A model that fails stops the run there, and the error
+  names the model and the day. A long run logs how far it is at every tenth of its days.
 - **Every run is kept.** `data/backtests/<time>-<period>/` holds the forecasts and `run.json`
   with the version, the SHA-256 of the data manifest, the scores and the p-values. Two scores
   compare only when the data, the code and the libraries match, so the record also keeps the git

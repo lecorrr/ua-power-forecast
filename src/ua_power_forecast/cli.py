@@ -459,6 +459,17 @@ def _warm_up(
     return run_backtest(dataset, models, days, jobs=args.jobs)
 
 
+def _progress(days: int, elapsed: Callable[[], float]) -> Callable[[int], None]:
+    """Logs how many of `days` are done at every tenth of them, once a run has taken a minute."""
+    tenths = {days * tenth // 10 for tenth in range(1, 10)}
+
+    def report(done: int) -> None:
+        if done in tenths and elapsed() >= 60:
+            log.info("%d of %d days, %s", done, days, _duration(elapsed()))
+
+    return report
+
+
 def _range_families(
     results: pd.DataFrame, range_names: list[str], cap_names: list[str], calibration_days: int
 ) -> tuple[pd.DataFrame, dict[str, dict[float, str]]]:
@@ -565,7 +576,8 @@ def _backtest(args: argparse.Namespace, store: DataStore, services: Services) ->
         training_module()  # so that a missing PyTorch stops the run before it starts
     models = [FORECASTERS[name] for name in names] + [CAP_FORECASTERS[name] for name in cap_names]
     models += [model for name in range_names for model in RANGE_FAMILIES[name][1]]
-    results = run_backtest(dataset, models, days, jobs=args.jobs)
+    progress = _progress(len(days), lambda: time.monotonic() - started)
+    results = run_backtest(dataset, models, days, jobs=args.jobs, progress=progress)
     results, names = _with_average(results, names)
     results, names = _with_cap_aware(results, names, cap_names)
     table = summary(results, names, baseline="naive")
@@ -797,7 +809,8 @@ def run(argv: Sequence[str] | None = None, services: Services | None = None) -> 
     try:
         return commands[args.command]()
     except UapfError as error:
-        print(f"uapf: {error}", file=sys.stderr)
+        notes = getattr(error, "__notes__", [])  # such as the model and the day that failed
+        print("uapf:", "; ".join([str(error), *notes]), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         # Ctrl+C is the user's choice, not a failure: one line, and the shell's code for SIGINT.
