@@ -1,10 +1,15 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - 2026-12-23
 
-- Part 3 begins. `cutoff.information_at` gives each forecast only what was published by its
-  auction close and refuses columns without a publication rule; a test replaces everything
-  published later with nonsense and checks that nothing a model sees changes.
+The forecasting half of the project: the models, the price ranges, the daily forecast and the
+client report. The models were chosen on one year and scored once on the next, which had been
+kept closed. There the daily forecast missed the price by 22% less than the naive benchmark and
+by 10% less than repeating yesterday's price, and its 90% ranges held 89.7% of the prices.
+
+- `cutoff.information_at` gives each forecast only what was published by its auction close and
+  refuses columns without a publication rule; a test replaces everything published later with
+  nonsense and checks that nothing a model sees changes.
 - Naive baselines `naive`, `naive_d1` and `naive_d7`, matched by clock hour across clock changes.
 - MAE, RMSE, sMAPE and rMAE on the hours every model covers, and the one-sided multivariate
   Diebold-Mariano test.
@@ -95,7 +100,9 @@
 - A run record lists the optional libraries that are installed.
 - LEAR leaves out an input that repeats another. The maximum cap is the same in every hour of a
   band, and scikit-learn's LARS can end its path early, leave the LASSO's solutions or crash on
-  exact repeats; the first run on the test year crashed on its ninth day. No other model uses it.
+  exact repeats; the first run on the test year crashed on its ninth day, before any score. It had
+  also bent LEAR's forecasts on 104 days of the validation year, though its MAE there moved only
+  from 951.9 to 951.5. No other model uses it.
 - A backtest stops at the day a model fails and names both. It used to report the failure only
   after every other process had finished its share of the days. A long run logs its progress.
 - `uapf forecasts` keeps the live record: the forecasts made before their auctions closed, and
@@ -104,6 +111,11 @@
 - `uapf forecast` names the hours of the day that lack a weather forecast and keeps them in its
   record, and `uapf check` reports any empty hour at the end of the weather that the models read.
   Both had passed over a few missing hours.
+- The test year is scored. The rules and the claims to check were committed before the run, and
+  `notebooks/02-test-year.ipynb` answers them. The two notebooks share their style in
+  `notebooks/style.py`.
+- The client report also compares the forecast with repeating yesterday's price, when that did
+  better than the benchmark. The example in `docs/client-report` is now on the test year.
 
 ## 0.1.0 - 2026-12-17
 

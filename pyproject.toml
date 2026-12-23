@@ -1,6 +1,6 @@
 [project]
 name = "ua-power-forecast"
-version = "0.1.0"
+version = "1.0.0"
 description = "Day-ahead electricity price forecasting for Ukraine: data pipeline, backtests, tabular and PyTorch models"
 readme = "README.md"
 license = "MIT"
