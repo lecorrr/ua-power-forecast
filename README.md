@@ -3,23 +3,25 @@
 Forecasting tomorrow's 24 hourly prices on Ukraine's day-ahead electricity market (РДН), using
 only what is known when the auction closes at 12:00 Kyiv time the day before.
 
-Over the validation year, December 2024 to November 2025, the best forecast misses the price by
-791 UAH/MWh on average, 16% less than the naive benchmark of the field, and its 90% price ranges
-held 92% of the prices. [The client report](docs/client-report/report.md) says it in plain
-English and [the notebook](notebooks/01-validation-year.ipynb) has the analysis. The test year that
-follows is still closed.
+On a full year it had never been scored on, December 2025 to November 2026, the forecast missed the
+price by 1,443 UAH/MWh on average: 22% less than the naive benchmark of the field and 10% less
+than repeating yesterday's price. Its 90% price ranges held 89.7% of the prices. The rules for that
+test were [written down before it](ARCHITECTURE.md#the-rules-for-the-test-year), and it was scored
+once. [The client report](docs/client-report/report.md) says it in plain English,
+[the test-year notebook](notebooks/02-test-year.ipynb) has the analysis, and
+[the validation-year notebook](notebooks/01-validation-year.ipynb) shows how the models were chosen.
 
-The project is built in seven parts:
+What is inside:
 
-| Part | What | Status |
-|---|---|---|
-| 1 | Data: prices, weather, euro rate, calendar, price caps; checks; packing | done in 0.1.0 |
-| 2 | Exploration notebooks | the validation year, `notebooks/01-validation-year.ipynb` |
-| 3 | Backtesting with a noon cutoff, naive baselines, significance tests | done, run on the validation year |
-| 4 | LEAR and gradient boosting, SHAP, a classifier for hours at the cap | done, run on the validation year |
-| 5 | PyTorch: a benchmark-style network and a sequence model | done, run on the validation year |
-| 6 | Price ranges with measured coverage, an ensemble | done: the mean of the trees and a network, calibrated |
-| 7 | Forecast command, experiment records, client report | done |
+| Part | Where |
+|---|---|
+| Data: prices, weather, the euro rate, holidays, price caps; checks; packing | `sources/`, `caps`, `dataset`, `checks` |
+| Backtesting with a noon cutoff, naive baselines, significance tests | `cutoff`, `backtest`, `baselines`, `evaluation` |
+| LEAR, gradient boosting with SHAP, a classifier for hours at the price cap | `lear`, `gbm`, `cap_hits` |
+| Three neural networks in PyTorch | `networks`, `training` |
+| Price ranges with measured coverage, and averaging | `ranges` |
+| The daily forecast, its live record and the client report | `forecast`, `track`, `report` |
+| The analysis of both years | [`notebooks/`](notebooks) |
 
 ## Data
 
@@ -77,7 +79,7 @@ the final word, and every run that touches it is recorded:
 uv run uapf backtest                                  # validation year, all but the networks
 uv run uapf backtest --models all                     # with the networks: over 4 core-hours
 uv run uapf backtest --since 2025-03-01 --until 2025-03-31 --models naive,naive_d7
-uv run uapf backtest --period test                    # recorded in the test ledger
+uv run uapf backtest --period test --models all       # the test year; recorded in a ledger
 ```
 
 The models are the naive forecasts; LEAR, the LASSO benchmark of the field; and gradient-boosted
@@ -170,92 +172,112 @@ close the forecast gets against a simple benchmark, how often the ranges hold, h
 hours at the price cap, a sample week and the method's limits, in plain English. It comes as
 Markdown with PNG charts and as one HTML file with the charts inside, to send or print. Every
 number is computed from the run, and every sentence that reads something into a number is
-written only when the run bears it out, so the same command reports on the test year once it is
-opened. [The report on the validation year](docs/client-report/report.md) is the example.
+written only when the run bears it out. [The report on the test year](docs/client-report/report.md),
+made with `--period test`, is the example.
 
-## Results so far
+## Results
 
-The validation year, 1 December 2024 to 30 November 2025, 8,760 hours; the test year has not been
-opened. MAE and RMSE are in UAH/MWh, rMAE is MAE relative to `naive`, and p is the
-Diebold-Mariano p-value for beating it. The same data pack gives the same numbers on another
-machine, except for the networks, which another kind of processor trains slightly differently.
+The test year, 1 December 2025 to 30 November 2026, 8,760 hours, was kept closed until the models
+were final. MAE and RMSE are in UAH/MWh, rMAE is MAE relative to `naive`, and p is the
+Diebold-Mariano p-value for beating it. The last column is from the year before, which the models
+were chosen on.
 
-| model | MAE | RMSE | sMAPE | rMAE | p |
-|---|---|---|---|---|---|
-| naive | 939.1 | 1,516.7 | 30.8% | 1.000 | |
-| naive_d1 | 922.8 | 1,503.0 | 28.9% | 0.983 | 0.248 |
-| naive_d7 | 1,161.3 | 1,804.6 | 36.2% | 1.237 | 1.000 |
-| lear | 951.9 | 1,370.6 | 29.5% | 1.014 | 0.701 |
-| lear+cap | 909.8 | 1,341.5 | 28.9% | 0.969 | 0.091 |
-| gbm | 820.8 | 1,281.7 | 27.6% | 0.874 | < 0.001 |
-| gbm+cap | 809.9 | 1,282.0 | 27.1% | 0.862 | < 0.001 |
-| gbm_level | 834.2 | 1,276.6 | 27.5% | 0.888 | < 0.001 |
-| gbm_level+cap | 819.7 | 1,274.9 | 27.1% | 0.873 | < 0.001 |
-| dnn | 866.4 | 1,382.9 | 29.0% | 0.923 | < 0.001 |
-| dnn+cap | 832.6 | 1,347.5 | 27.8% | 0.887 | < 0.001 |
-| mlp | 811.3 | 1,282.8 | 27.0% | 0.864 | < 0.001 |
-| mlp+cap | 802.6 | 1,276.9 | 26.6% | 0.855 | < 0.001 |
-| gru | 815.0 | 1,290.2 | 27.3% | 0.868 | < 0.001 |
-| gru+cap | 803.2 | 1,281.1 | 26.6% | 0.855 | < 0.001 |
-| gbm+mlp | 797.8 | **1,255.7** | 26.7% | 0.850 | < 0.001 |
-| **gbm+mlp+cap** | **791.1** | 1,256.4 | **26.4%** | **0.842** | < 0.001 |
+| model | MAE | RMSE | sMAPE | rMAE | p | rMAE, validation year |
+|---|---|---|---|---|---|---|
+| naive | 1,849.6 | 2,862.6 | 40.6% | 1.000 | | 1.000 |
+| naive_d1 | 1,596.7 | 2,522.7 | 37.6% | 0.863 | < 0.001 | 0.983 |
+| naive_d7 | 2,362.8 | 3,385.6 | 50.6% | 1.277 | 1.000 | 1.237 |
+| lear | 1,644.6 | 2,279.9 | 40.8% | 0.889 | < 0.001 | 1.013 |
+| lear+cap | 1,597.0 | 2,279.6 | 39.9% | 0.863 | < 0.001 | 0.968 |
+| gbm | 1,477.0 | 2,221.5 | 39.3% | 0.799 | < 0.001 | 0.874 |
+| gbm+cap | 1,466.8 | 2,232.2 | 37.3% | 0.793 | < 0.001 | 0.862 |
+| gbm_level | 1,491.9 | 2,208.9 | 39.2% | 0.807 | < 0.001 | 0.888 |
+| gbm_level+cap | 1,478.8 | 2,223.2 | 37.4% | 0.800 | < 0.001 | 0.873 |
+| dnn | 1,524.7 | 2,340.7 | 40.5% | 0.824 | < 0.001 | 0.923 |
+| dnn+cap | 1,500.9 | 2,336.9 | 36.6% | 0.811 | < 0.001 | 0.887 |
+| mlp | 1,454.4 | 2,239.2 | 38.6% | 0.786 | < 0.001 | 0.864 |
+| mlp+cap | 1,453.8 | 2,247.8 | 35.8% | 0.786 | < 0.001 | 0.855 |
+| gru | 1,456.5 | 2,230.2 | 39.0% | 0.787 | < 0.001 | 0.868 |
+| gru+cap | 1,453.5 | 2,239.8 | **35.6%** | 0.786 | < 0.001 | 0.855 |
+| gbm+mlp | 1,443.0 | **2,198.0** | 38.3% | 0.780 | < 0.001 | 0.850 |
+| **gbm+mlp+cap** | **1,439.2** | 2,209.4 | 36.2% | **0.778** | < 0.001 | 0.842 |
 
-13.1% of the hours cleared at the maximum cap; `cap_gbm` forecast them with a Brier skill score
-of 0.209 over the base rate (p < 0.001).
+The daily forecast is the median of the calibrated ranges, `gbm+mlp+cap+cqr`, with an MAE of
+1,443.2: 22% less than `naive`, where the validation year had 16%. Prices were 24% higher than the
+year before and moved far more from day to day, so everything missed by more, the week-old prices
+in `naive` most of all. Yesterday's price, `naive_d1`, was the stronger simple rule; the forecast
+beat it by 10% (p < 0.001).
 
-- The trees beat the naive forecast by 11 to 14%; LEAR does not. It loses only in the hours that
-  clear at the cap, where its least-squares fit aims between "at the cap" and "well below" and
-  misses both; below the cap it beats naive.
-- Cap-aware forecasts improve every model, each with p < 0.001 against its own raw version. The
-  idea came from studying this year's errors, so the gain here is optimistic: the test year will
-  say how much of it holds.
-- Forecasting the change from the day before, not the price, paid off where it was meant to: in
-  August 2025, when the evening cap went from 9,000 to 15,000, `gbm` scored 0.788 and `gbm_level`
-  0.880.
-- A small network that forecasts one hour at a time does as well as the trees: `mlp+cap` scored
-  802.6 against 809.9 (p = 0.20). Reading the day in order adds nothing (`gru+cap` 803.2), and
-  the benchmark's shape, the whole day at once, does worse (`dnn+cap` 832.6).
-- Averaging the trees with the network beats both: `gbm+mlp+cap` scored 791.1, 2.3% below the trees
-  (p < 0.001). The mean of two forecasts gains only in hours where one misses above the price and
-  the other below. The trees and the network do so in 12% of the hours, the two tree models in
-  8%, and averaging those two did not pay (808.1, p = 0.30).
+What the validation year had claimed, and what the test year says to it:
+
+| claim | holds | on the test year |
+|---|---|---|
+| Averaging the trees with the network beats either alone | yes | 1.9% below the trees (p = 0.001), 1.0% below the network (p = 0.042) |
+| Knowing the price caps improves every fitted model | in part | LEAR, both tree models and `dnn` (p < 0.01); for `mlp`, `gru` and the average the gain is within chance |
+| LEAR, the linear benchmark of the field, does not beat `naive` | no | it did, by 11%, though not yesterday's price |
+| `cap_gbm` can tell which hours clear at the cap | yes | a Brier skill score of 0.254 over the base rate (p < 0.001) |
+| The ranges hold what they claim | yes | 51.9% of the prices for 50%, 89.7% for 90% |
+| Averaging the ranges beats the trees' ranges | yes | a pinball loss of 460.5 against 468.7 (p < 0.001) |
+
+- The caps mattered less because they changed. On the 78 days of the year when each hour of the
+  day had its own cap, a third of the hours cleared at it, and knowing it took 3.3% off the
+  average's error. On the other 287 one cap of 15,000 covered every hour, and prices rarely
+  reached it.
+- The hardest hour is the first of the day: a miss of 2,451 on average at 00:00, 1,399 in the
+  others. It began to jump when the night cap went from 5,600 to 15,000.
+- The order of the models held from one year to the next (rank correlation 0.98), so the validation
+  year had picked the right one.
+- No model was changed after the year was scored. A first attempt had crashed on its ninth day,
+  before any score, on [a bug in how LEAR was fitted](ARCHITECTURE.md#lear); the fix changed no
+  other model.
 
 The price ranges on the same year. "Held" is the share of prices inside the range; the Winkler
 score charges a 90% range its width plus 20 times any miss; widths, Winkler scores and pinball
 losses are in UAH/MWh; and p is the Diebold-Mariano p-value for beating the naive range on the
-pinball loss. The notebook has the families calibrated without the caps as well.
+pinball loss.
 
-| family | 50% held | 50% width | 90% held | 90% width | Winkler 90% | pinball | p |
-|---|---|---|---|---|---|---|---|
-| naive | 48.2% | 1,123 | 85.1% | 4,337 | 7,197 | 338.7 | |
-| gbm | 37.7% | 998 | 77.9% | 2,584 | 5,181 | 269.5 | < 0.001 |
-| gbm+cap | 44.1% | 989 | 81.6% | 2,542 | 4,961 | 263.9 | < 0.001 |
-| gbm+cap+cqr | 51.5% | 1,134 | 89.9% | 3,030 | 4,521 | 258.1 | < 0.001 |
-| mlp | 51.3% | 1,387 | 92.4% | 4,254 | 5,204 | 270.2 | < 0.001 |
-| mlp+cap | 54.4% | 1,329 | 92.8% | 3,670 | 4,612 | 260.0 | < 0.001 |
-| mlp+cap+cqr | 53.1% | 1,329 | 92.2% | 3,693 | 4,605 | 259.9 | < 0.001 |
-| gbm+mlp | 46.4% | 1,192 | 90.4% | 3,419 | 4,609 | 257.0 | < 0.001 |
-| gbm+mlp+cap | 50.9% | 1,171 | 90.9% | 3,226 | 4,395 | 252.5 | < 0.001 |
-| **gbm+mlp+cap+cqr** | 52.5% | 1,207 | 91.9% | 3,299 | **4,371** | **252.0** | < 0.001 |
+| family | 50% held | 50% width | 90% held | 90% width | Winkler 90% | pinball | p | 90% held, validation year |
+|---|---|---|---|---|---|---|---|---|
+| naive | 47.8% | 2,144 | 85.3% | 8,466 | 14,010 | 663.4 | | 85.1% |
+| gbm | 35.1% | 1,719 | 73.2% | 4,392 | 9,598 | 487.6 | < 0.001 | 77.9% |
+| gbm+cap | 41.3% | 1,715 | 76.6% | 4,395 | 9,439 | 483.2 | < 0.001 | 81.6% |
+| gbm+cap+cqr | 50.9% | 2,052 | 89.1% | 5,700 | 8,288 | 468.7 | < 0.001 | 89.9% |
+| mlp | 50.6% | 2,249 | 90.3% | 7,121 | 8,974 | 479.6 | < 0.001 | 92.4% |
+| mlp+cap | 53.1% | 2,216 | 90.7% | 6,740 | 8,634 | 474.3 | < 0.001 | 92.8% |
+| mlp+cap+cqr | 53.0% | 2,227 | 91.3% | 6,829 | 8,633 | 474.4 | < 0.001 | 92.2% |
+| gbm+mlp | 43.6% | 1,984 | 86.7% | 5,756 | 8,294 | 464.6 | < 0.001 | 90.4% |
+| gbm+mlp+cap | 48.2% | 1,970 | 87.2% | 5,631 | 8,191 | 462.4 | < 0.001 | 90.9% |
+| gbm+mlp+cqr | 50.4% | 2,109 | 89.3% | 5,941 | **8,014** | **459.3** | < 0.001 | 90.1% |
+| **gbm+mlp+cap+cqr** | 51.9% | 2,093 | 89.7% | 5,959 | 8,053 | 460.5 | < 0.001 | 91.9% |
 
-- The trees' ranges are too narrow, holding 78% of the prices where 90% was meant, and need
-  calibrating. The network's come out close to what they claim (92%) but wider.
-- The mean of the two beats both (p < 0.001 against each), before calibration and after it.
-  `gbm+mlp+cap+cqr`'s 90% range is 24% narrower than the naive one, with a Winkler score 39% lower
-  and a pinball loss of 252.0 against 258.1 for the calibrated trees (p < 0.001).
-- The coverage holds over the year, not in every kind of hour: at the cap the 90% range held
-  96.3% of the prices, below it 91.2%, and by month from 86.2% to 96.5%.
-- Recalibrating the cap probabilities, which are too confident above 70%, lowered the Brier score
-  by about 1% (p from 0.16 to 0.29), so they are left as they are.
+- The trees' ranges alone are too narrow, holding 73% of the prices where 90% was meant. The
+  network's hold what they claim but are wide. The mean of the two, calibrated, holds what it claims
+  with a 90% range 16% narrower than the network's and 30% narrower than the naive one.
+- Nothing beats it beyond chance. Without the cap rule the same ranges did a little better this year
+  (459.3 against 460.5, p = 0.13).
 
-[The validation-year notebook](notebooks/01-validation-year.ipynb) has the charts and the
-analyses behind these, among them a week of ranges against the prices, and [ARCHITECTURE.md](ARCHITECTURE.md#what-the-validation-year-showed)
-the details.
+How the models were chosen, on the validation year:
+
+- LEAR stumbles over hours that clear at the cap, where its least-squares fit aims between "at the
+  cap" and "well below" and misses both. The trees and the networks aim at the median instead.
+- Forecasting the change from the day before, not the price, lets `gbm` follow a raised cap: in
+  August 2025, when the evening cap went from 9,000 to 15,000, it scored an rMAE of 0.788 and
+  `gbm_level` 0.880.
+- A small network that forecasts one hour at a time does as well as the trees. Reading the day in
+  order adds nothing, and the benchmark's shape, the whole day at once, does worse.
+- The mean of two forecasts gains only in hours where one misses above the price and the other
+  below. The trees and the network do so in 12% of the hours, the two tree models in 8%, and
+  averaging those two did not pay.
+
+[ARCHITECTURE.md](ARCHITECTURE.md#what-the-validation-year-showed) has the details of both years.
+The same data pack gives the same numbers on another machine, except for the networks, which
+another kind of processor trains slightly differently.
 
 ## Notebooks
 
-`notebooks/` holds the exploration, saved with its outputs so it reads on GitHub. To run it
-on your own data, after `uv run uapf backtest --models all`:
+`notebooks/` holds the analysis of both years, saved with its outputs so it reads on GitHub. To run
+it on your own data, after `uv run uapf backtest --models all`, and the same with `--period test` for
+the second notebook:
 
 ```bash
 uv run --group notebooks jupyter lab notebooks/   # open and explore

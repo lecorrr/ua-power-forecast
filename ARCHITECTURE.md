@@ -73,6 +73,10 @@ NBU JSON ────────┘                                            
 - **Caps by delivery day.** NEURC's cap decisions take effect on an auction day and so apply from
   the next delivery day ("in force 30 November, for trading day 1 December"). `price_caps.csv`
   records delivery days from January 2023, each row citing its decision.
+- **Checked against another source.** The hourly prices that
+  [a supplier in Vinnytsia publishes](https://vin.enera.ua/home/article/show/273) for 16, 17 and
+  21 November 2026 are the same in all 72 hours, to the kopiyka. No Ukrainian hour is missing since
+  January 2023, and no price breaks the cap table.
 - **Unknown stays unknown.** Where no cited decision gives a cap, it is NaN: before 2023, the
   minimum in the first half of 2023, which no source confirms, and the minimum from November 2026,
   when NEURC set none. A Ukrainian price published in euros is converted with the NBU rate of its
@@ -146,8 +150,8 @@ model sees does not change.
   many more (about 290 complete days for 223 inputs in December 2024, ten months into the
   forecast archive) the estimate comes out small and the AIC keeps far more inputs. On made-up
   data shaped like that, the newer estimate sometimes kept 80 inputs and the reference one never
-  more than 24. On the real validation year the newer estimate scored LEAR at an rMAE of 0.976
-  and the reference one at 1.014: the penalty is not what holds LEAR back (see "What the
+  more than 24. On the real validation year the newer estimate scored LEAR at an rMAE of 0.986
+  and the reference one at 1.013: the penalty is not what holds LEAR back (see "What the
   validation year showed").
 - **Fitting:** every day, on the last 364 and the last 728 days, keeping only days with every
   input and price present, and leaving out a window with fewer than 56 such days. The forecast
@@ -166,8 +170,11 @@ Where it differs from the paper, and why:
 - An input that repeats another is left out, as a constant one is. The maximum cap is the same in
   every hour of a band, so it comes in several times over. To a LASSO that changes nothing, but
   scikit-learn's LARS loses its way on exact repeats: its path can end early, leave the LASSO's
-  solutions, or crash when two of them reach zero at the same step. Without them its fits agree
-  with coordinate descent at the same penalty to 12 decimals.
+  solutions, or crash when two of them reach zero at the same step
+  ([scikit-learn issue 9603](https://github.com/scikit-learn/scikit-learn/issues/9603)). Without
+  them its fits agree with coordinate descent at the same penalty to 12 decimals. Before this was
+  found, it had bent LEAR's forecasts on 104 days of the validation year without a word, by up to
+  1,199 UAH/MWh in an hour; over the year its MAE moved only from 951.9 to 951.5.
 - LARS warns when its path nears a perfect fit. That happens far beyond the penalty the AIC picks:
   it kept at most 24 inputs in the comparison above, and the warnings start past 120. That message
   is silenced; every other warning still shows, the one about collinear inputs among them.
@@ -410,12 +417,12 @@ without the rest of this document:
 - **Charts.** `charts` draws them with matplotlib's object interface, so nothing depends on a
   global backend, in the notebooks' style, and saves them without a version stamp, so the
   example in `docs/client-report` changes only when its figures do. `make report-example`
-  writes that example again from the newest validation run.
+  writes that example again from the newest run of the test year.
 
 ## What the validation year showed
 
-On real prices, December 2024 to November 2025, with every model in one run (the tables are in the
-README):
+On real prices, December 2024 to November 2025, with every model in one run (the tables are in
+`notebooks/01-validation-year.ipynb`):
 
 - **LEAR loses only at the cap.** In the 87% of hours that cleared below the maximum cap its MAE
   was 978 against naive's 1,026; in the 13% at the cap, 779 against 361. In evening hours that
@@ -428,16 +435,16 @@ README):
   instead of the median, scored an rMAE of 0.930 instead of 0.874, with the same RMSE (1,284.6
   against 1,281.7) and an MAE at the cap a third higher (575 against 432). LEAR's linear fit in
   the asinh scale adds to it.
-- **The penalty does not.** LEAR scored 0.976 with scikit-learn's newer noise estimate and 1.014
-  with the reference one, and neither beats naive.
-- **Cap-aware forecasts help every model**: `lear+cap` 0.969, `gbm+cap` 0.862, `gbm_level+cap`
+- **The penalty does not.** LEAR scored 0.986 with scikit-learn's newer noise estimate and 1.013
+  with the reference one, and neither beats naive (p = 0.29 and 0.70).
+- **Cap-aware forecasts help every model**: `lear+cap` 0.968, `gbm+cap` 0.862, `gbm_level+cap`
   0.873, each better than its raw model with p < 0.001, and `gbm+cap` against `gbm_level+cap`
   with p = 0.079. They came from studying this year's errors, so the test year is their honest
   measure.
 - **The change target did its job.** In August 2025, when the evening cap rose from 9,000 to
   15,000, `gbm` scored 0.788 and `gbm_level` 0.880; over the year, in the hours from 19:00 to
   21:00 where that cap applies, `gbm` scored 0.86 to 0.93 and `gbm_level` 0.94 to 1.09.
-- **In October 2025 LEAR and the trees did worse than naive** (`gbm` 1.069, LEAR 1.190), and
+- **In October 2025 LEAR and the trees did worse than naive** (`gbm` 1.069, LEAR 1.188), and
   `gbm+mlp+cap` no better (1.010); November had the most hours at the cap (31%), and LEAR its worst
   month (1.243).
 - **Reproducible:** the run gives the same numbers to the last digit on two machines from the same
@@ -453,7 +460,7 @@ README):
   daily on the 28, 56 or 112 days before, lowered the Brier score by about 1% (p from 0.16 to
   0.29).
 - **Neither did averaging the two tree models.** The mean of `gbm+cap` and `gbm_level+cap` scored an
-  MAE of 808.1 against 809.9 (p = 0.30); with `lear+cap` the mean scored 814.7 and the median 811.1.
+  MAE of 808.1 against 809.9 (p = 0.30); with `lear+cap` the mean scored 814.6 and the median 810.9.
   The averages lowered the RMSE (1,234 for the mean of all three, against 1,282), but the forecasts
   aim at the median, and the two tree models make similar mistakes.
 - **A network for every hour does as well as the trees, in its own way.** `mlp+cap` scored 802.6
@@ -506,15 +513,45 @@ Written on 23 December 2026, before any model was scored on these days, 1 Decemb
   change would need new days to prove itself, and `uapf forecasts` collects them.
 - **The first attempt stopped before any score.** On 9 December 2025, its ninth day, LEAR's
   solver crashed on inputs that repeat each other. The fix, described under LEAR, changes LEAR's
-  forecasts of the validation year as well, and nothing else; both years are run again with it.
+  forecasts of the validation year as well, and nothing else; both years were run again with it.
 - **Known beforehand to differ.** The maximum cap was 15,000 at every hour from 18 January to
   31 March and again from 1 May, where the validation year had a lower one outside the evening;
   November 2026 has no minimum cap; and ENTSO-E has no neighbour prices for 20 November 2026.
 
+## What the test year showed
+
+The run of 23 December 2026, by the rules above; the tables and charts are in
+[the test-year notebook](notebooks/02-test-year.ipynb).
+
+- **The result.** The daily forecast missed by 1,443.2 UAH/MWh on average against 1,849.6 for
+  `naive`: an rMAE of 0.780, p < 0.001, where the validation year had 0.843. Prices were 24% higher
+  than the year before and moved far more from day to day, so everything missed by more. The
+  week-old prices in `naive` suffered most: `naive_d1`, which repeats yesterday's price every day,
+  scored 1,596.7, and the daily forecast beat that by 9.6% (p < 0.001).
+- **The claims.** Four hold. (1) The average beats the trees (p = 0.001) and the network
+  (p = 0.042). (4) `cap_gbm` beats the base rate, with a Brier skill score of 0.254. (5) The 50%
+  range held 51.9% of the prices and the 90% range 89.7%. (6) The averaged ranges beat the trees',
+  460.5 against 468.7 (p < 0.001).
+- **(2) holds in part.** Knowing the caps improved `lear`, `gbm`, `gbm_level` and `dnn` (p < 0.01).
+  For `mlp`, `gru` and the average of the trees and `mlp` the gain is within chance (p = 0.45, 0.22
+  and 0.17). On the 78 days with a cap for each hour of the day, a third of the hours cleared at
+  it, and the rule took 3.3% off the average's MAE; on the 287 days with one cap of 15,000 only
+  4.0% did, and it added 0.3%.
+- **(3) does not hold.** LEAR beat `naive` by 11.1%, and by 13.7% knowing the caps (p < 0.001 both).
+  It did not beat yesterday's price: `lear+cap` scored 1,597.0.
+- **The order of the models held** (rank correlation 0.98 with the validation year), so the
+  validation year had picked the right one.
+- **The hardest hour is the first.** At 00:00 the daily forecast missed by 2,451 on average, in the
+  other hours by 1,399. Under the night cap of 5,600 that price had no room to move; under the cap
+  of 15,000 it jumps, some days up to the cap, while 01:00 stays low.
+- **What it does not change.** On this year the calibrated ranges without the cap rule scored a
+  little better (459.3 against 460.5, p = 0.13). By the rules nothing is chosen here, so the daily
+  forecast stays as it is, and both that and the first hour are questions for new days.
+
 ## Open questions
 
-- Whether ENTSO-E's Ukrainian prices are complete. Its website shows UA_IPS prices hourly in
-  UAH/MWh from 1 January 2023; the first full download checks every hour.
-- Whether the cap table matches the prices. A price above its cap is an error in `uapf check`,
-  so the first full price download tests the table hour by hour.
-- In October 2026 NEURC announced a draft change to the caps. A new decision means a new row.
+- What tells apart the days on which the price at 00:00 jumps, since the night cap went from 5,600
+  to 15,000. It is the forecast's worst hour: the inputs it has do not tell those days apart.
+- Whether the cap rule should step aside on days when one cap covers every hour.
+- How the forecast does live. `uapf forecasts` keeps the count; both ideas above need its days, or a
+  new held-back year, to be judged.
