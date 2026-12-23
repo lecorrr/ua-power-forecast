@@ -1,0 +1,22 @@
+# Tomorrow's forecast, made by itself in the morning. `make schedule` fills in the folder of the
+# checkout and installs this file and its timer for the user who runs it.
+
+[Unit]
+Description=Forecast tomorrow's electricity prices (uapf daily)
+
+[Service]
+Type=oneshot
+# After a start or a sleep the network may take a moment. Without NetworkManager this is skipped.
+ExecStartPre=-nm-online -q -t 60
+ExecStart="@CHECKOUT@/.venv/bin/uapf" --data-dir "@CHECKOUT@/data" daily --jobs 2
+# So that the journal has what it prints in order, the reason of a failure last.
+Environment=PYTHONUNBUFFERED=1
+# A try that fails is made good by the next one. If the forecast is still missing after 11:00, with
+# the auction closing at 12:00, someone has to look, so the desktop says so.
+ExecStopPost=-sh -c '[ "$$SERVICE_RESULT" = success ] || [ "$$(TZ=Europe/Kyiv date +%%H)" != 11 ] || exec notify-send --urgency=critical --app-name=uapf "No forecast for tomorrow yet" "Its auction closes at 12:00. For the reason: journalctl --user -u uapf-daily -n 10"'
+TimeoutStartSec=25min
+# It takes about 2 GB. If it ever wants twice that, it is stopped, not the desktop slowed down.
+MemoryMax=4G
+MemorySwapMax=0
+OOMScoreAdjust=500
+Nice=15

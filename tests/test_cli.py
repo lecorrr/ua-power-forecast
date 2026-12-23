@@ -237,6 +237,7 @@ def test_a_token_that_entsoe_refuses_is_not_saved(
     [
         (["fetch", "prices"], True),
         (["build"], True),
+        (["daily"], True),
         (["check"], False),
         (["forecast"], False),
         (["backtest"], False),

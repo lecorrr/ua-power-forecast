@@ -7,7 +7,8 @@
 | `contracts` | Time zones, zones, weather points, variables, column layouts, the auction close | nothing |
 | `errors` | `UapfError` and its subclasses | nothing |
 | `periods` | Month arithmetic and the `Period` being fetched | `errors` |
-| `store` | The data folder: atomic writes, folders saved all or nothing, the manifest, integrity checks, packing | `errors` |
+| `store` | The data folder: atomic writes, one writer at a time, folders saved all or nothing, the manifest, integrity checks, packing | `errors` |
+| `credentials` | The ENTSO-E token saved on the machine, for runs with nobody there to type it | nothing |
 | `sources.http` | GET with timeout and bounded retry; `RetryPolicy`, `FetchOptions` | `errors` |
 | `sources.entsoe` | ENTSO-E A44 documents to hourly prices | `contracts`, `periods`, `store`, `sources.http` |
 | `sources.open_meteo` | Actual and archived forecast weather to long rows | same |
@@ -16,7 +17,7 @@
 | `caps` | The price cap table and its lookup | `errors` |
 | `checks` | Findings about files and tables | `contracts`, `store` |
 | `dataset` | The hourly table that notebooks and models start from, through a coming day if asked | `caps`, `days`, `contracts` |
-| `cutoff` | What a forecast for a delivery day may know when its auction closes | `contracts`, `dataset`, `errors` |
+| `cutoff` | What a forecast for a delivery day may know when its auction closes, and which day can be forecast now | `contracts`, `dataset`, `errors` |
 | `features` | Day-by-hour matrices, with the one rule for the clock changes; the scaling of LEAR and the networks; naming a missing input | `errors` |
 | `baselines` | Naive forecasts: an earlier day's prices, clock hour by clock hour | `cutoff`, `features` |
 | `lear` | LEAR, the LASSO benchmark, with inputs known at the close | `cutoff`, `features` |
@@ -31,13 +32,15 @@
 | `backtest` | The validation and test years, the day-by-day loop in one or more processes, the mean of several models, saved runs, the test ledger | `cutoff`, `errors`, `evaluation`, `store` |
 | `models` | Every model the commands can run, by the name the command line uses | `backtest`, `baselines`, `cap_hits`, `gbm`, `lear`, `networks`, `ranges` |
 | `forecast` | One delivery day with the chosen models: the inputs it needs, the forecast, its text and files | `backtest`, `cap_hits`, `cutoff`, `errors`, `features`, `models`, `ranges`, `store` |
-| `track` | The live record: forecasts saved before their auction closed, against the prices that came | `baselines`, `cutoff`, `models` |
+| `track` | The live record: forecasts saved before their auction closed, against the prices that came, and whether a day has its forecast | `baselines`, `cutoff`, `models` |
 | `report` | The client report from a saved run: its figures, its text, Markdown and HTML | `cap_hits`, `charts`, `contracts`, `errors`, `evaluation`, `forecast`, `models`, `store` |
 | `charts` | The client report's charts as PNG files | `contracts` |
 | `cli` | The `uapf` command; wires sources, store, checks and backtests | everything |
 
 The sources never import each other. Only `cli` creates network clients, so every module below
 it runs on recorded data in the tests. Models see the hourly table only through `cutoff`.
+
+`ops/` holds the systemd service and timer that start `uapf daily`; `make schedule` installs them.
 
 ## Data flow
 
@@ -395,6 +398,41 @@ Ukrainian price:
   kopiyka, and `forecast.json`, the record: the day and its close, whether the forecast was made
   after the close, the last price day, the days it calibrated on, every model's settings, the
   data manifest's hash, the code and the machine, and how long it took.
+
+## The morning run
+
+`uapf daily` brings the data up to date and forecasts tomorrow, by the same commands one would
+type; a systemd timer starts it (`ops/`). It exists for the live record, which is only worth as
+much as it is complete.
+
+- **It can be started at any time, any number of times.** Until its auction closes, tomorrow is
+  forecast once: a run that finds that forecast ends at once, so a try that failed, because the
+  network, a source or the power was gone, is made good by the next one. A forecast that had to do
+  without some hours of weather, or came from other models, does not count, and is made again.
+  After the close a run only brings the data up to date, and every run that did something ends
+  with the live record.
+- **Why from 06:10.** By then everything a forecast may use is out: today's prices since yesterday
+  afternoon, and the last weather forecast, two days ahead for 23:00 tomorrow, by 05:00 at the
+  latest. Waiting gains nothing. In rehearsals on the real tables, cut to what these rules have out
+  by 06:10, the runs for seven days, the new year and both clock changes among them, gave to the
+  kopiyka the numbers that the backtest, or a later replay, has for those days.
+- **Why every half hour.** ENTSO-E is slow or down now and then, and a computer at home is off now
+  and then. Once the forecast is there, a try takes a few seconds. When the computer was off or
+  asleep at the time of a try, systemd makes up for it with one run as soon as it can
+  (`Persistent=true`).
+- **Failures show.** A step that fails ends the run with its reason, nothing is forecast from data
+  that `uapf check` calls wrong, and from 11:00, when few tries are left, a failure is also a
+  notice on the desktop.
+- **It stays out of the way.** Two processes, about 2 GB for a few minutes, a low priority, and a
+  limit of 4 GB without swap, at which the system stops the run and nothing else.
+- **One writer at a time.** `fetch`, `build` and `daily` hold a lock on the data folder, since each
+  write reads the manifest and saves it again. Typed while the timer's run is under way, they wait
+  for it.
+- **Why at home and not in the pipeline.** The run needs the ENTSO-E token and keeps the raw data,
+  which may not be passed on; in a public repository both would sit one mistake away from
+  everyone. The token is a file that only its owner can read, not encrypted, outside the checkout
+  and the data folder, so that no commit or data pack can carry it along. The price is that a
+  computer that stays off all morning leaves a day without a forecast.
 
 ## The client report
 

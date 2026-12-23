@@ -16,7 +16,7 @@ from ua_power_forecast.contracts import KYIV
 from ua_power_forecast.cutoff import auction_close
 from ua_power_forecast.forecast import TREES_ONLY, DayForecast, save_forecast
 from ua_power_forecast.store import DataStore
-from ua_power_forecast.track import live_forecasts, overall
+from ua_power_forecast.track import finished, live_forecasts, overall
 
 MONDAY = date(2025, 2, 10)
 TREES = {"gbm_q50": "Gbm(...)", "cap_gbm": "CapGbm(...)"}
@@ -35,6 +35,7 @@ def save(
     *,
     hours_before: float = 2,
     models: dict[str, str] = TREES,
+    without_weather: dict[str, list[str]] | None = None,
 ) -> None:
     """A saved forecast for `day` that is `miss` too high in every hour. Its 90% range holds
     every price and its 50% range the first 12, whatever the miss."""
@@ -61,6 +62,7 @@ def save(
         "day": day,
         "replay": hours_before <= 0,
         "models": models,
+        "hours_without_weather": without_weather or {},
         "code": {"git_commit": "aead5714f3b17794", "git_dirty": False},
     }
     forecast = DayForecast(day, table, [], TREES_ONLY, {})
@@ -123,6 +125,25 @@ def test_a_folder_left_by_an_interrupted_save_is_passed_over(
     (tmp_path / "20250210T080000Z-2025-02-11").mkdir()  # not one of ours: nothing in it
 
     assert live_forecasts(tmp_path, hourly).empty
+
+
+def test_only_a_live_forecast_by_the_same_models_with_all_its_weather_is_finished(
+    tmp_path: Path, hourly: pd.DataFrame
+) -> None:
+    tuesday = MONDAY + timedelta(days=1)
+    save(tmp_path, hourly, MONDAY, miss=0, hours_before=9, without_weather={"wind": ["23:00"]})
+    save(tmp_path, hourly, MONDAY, miss=0, hours_before=8, models={**TREES, "mlp_range": "..."})
+    save(tmp_path, hourly, MONDAY, miss=0, hours_before=-1)
+    save(tmp_path, hourly, tuesday, miss=0)
+
+    assert finished(tmp_path, MONDAY, set(TREES)) is None
+
+    save(tmp_path, hourly, MONDAY, miss=0, hours_before=7)
+    save(tmp_path, hourly, MONDAY, miss=0, hours_before=6)
+
+    newest = finished(tmp_path, MONDAY, set(TREES))
+    assert newest is not None
+    assert newest.name == "20250209T040000Z-2025-02-10"
 
 
 def test_each_day_counts_once_by_its_last_forecast_before_the_close(

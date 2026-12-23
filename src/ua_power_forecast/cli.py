@@ -1,4 +1,5 @@
-"""The `uapf` command: fetch the sources, build the tables, check and pack them, and backtest."""
+"""The `uapf` command: fetch the sources, build the tables, check and pack them, backtest, forecast
+the next day, by hand or every morning, and report."""
 
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ from ua_power_forecast.contracts import (
     TARGET_ZONE,
 )
 from ua_power_forecast.credentials import save_token, saved_token, token_file
-from ua_power_forecast.cutoff import auction_close
+from ua_power_forecast.cutoff import auction_close, open_day
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ConfigError, UapfError
 from ua_power_forecast.evaluation import (
@@ -58,6 +59,7 @@ from ua_power_forecast.forecast import (
     TREES_ONLY,
     forecast_day,
     forecast_lines,
+    model_names,
     require_inputs,
     save_forecast,
 )
@@ -89,12 +91,14 @@ from ua_power_forecast.ranges import (
 from ua_power_forecast.sources import entsoe, nbu, open_meteo
 from ua_power_forecast.sources.http import FetchOptions
 from ua_power_forecast.store import DataStore
-from ua_power_forecast.track import live_forecasts, overall
+from ua_power_forecast.track import finished, live_forecasts, overall
 
 log = logging.getLogger("ua_power_forecast")
 TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
 TABLES = ("prices", "weather", "weather_rejected", "rates", "hourly")
-WRITERS = ("fetch", "build")  # the commands that change the data and so take turns
+# What `uapf daily` does before it forecasts, as one would type it: the steps of `make data`.
+UPDATE = ("fetch prices", "fetch weather", "fetch rates", "build", "check")
+WRITERS = ("fetch", "build", "daily")  # the commands that change the data and so take turns
 # A forecast fits 29 days. More processes than this would save seconds and take 0.6 GB each.
 FORECAST_JOBS = 4
 
@@ -271,17 +275,25 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="delivery day (default: the day after the last Ukrainian price in the data)",
     )
-    forecast.add_argument(
-        "--trees-only",
-        action="store_true",
-        help="forecast with the trees alone, without the network, which needs PyTorch",
+    daily = commands.add_parser(
+        "daily",
+        help=(
+            "bring the data up to date and forecast tomorrow, unless that is done already: for "
+            "a timer that starts it again and again through the morning"
+        ),
     )
-    _add_run_options(
-        forecast,
-        "the models also forecast",
-        min(FORECAST_JOBS, cores),
-        f"{FORECAST_JOBS}, or one per CPU core if there are fewer",
-    )
+    for command in (forecast, daily):
+        command.add_argument(
+            "--trees-only",
+            action="store_true",
+            help="forecast with the trees alone, without the network, which needs PyTorch",
+        )
+        _add_run_options(
+            command,
+            "the models also forecast",
+            min(FORECAST_JOBS, cores),
+            f"{FORECAST_JOBS}, or one per CPU core if there are fewer",
+        )
     commands.add_parser(
         "forecasts",
         help="list the forecasts made before their auctions closed, and how they did",
@@ -681,6 +693,14 @@ def _last_price_day(prices: pd.DataFrame) -> date:
     return last
 
 
+def _require_pytorch() -> None:
+    """So that a missing PyTorch stops a command before it starts."""
+    try:
+        training_module()
+    except ConfigError as error:
+        raise ConfigError(f"{error}, or forecast with `--trees-only`") from None
+
+
 def _forecast(args: argparse.Namespace, store: DataStore, services: Services) -> int:
     started = time.monotonic()
     absent = [name for name in ("prices", "weather", "rates") if not store.has_table(name)]
@@ -695,10 +715,7 @@ def _forecast(args: argparse.Namespace, store: DataStore, services: Services) ->
     dataset = build_dataset(prices, weather, rates, load_caps(args.caps), through=day)
     require_inputs(dataset, day, services.today())
     if not args.trees_only:
-        try:
-            training_module()  # so that a missing PyTorch stops the command before it starts
-        except ConfigError as error:
-            raise ConfigError(f"{error}, or forecast with `--trees-only`") from None
+        _require_pytorch()
     forecast = forecast_day(
         dataset,
         day,
@@ -729,6 +746,33 @@ def _forecast(args: argparse.Namespace, store: DataStore, services: Services) ->
     )
     print(f"saved {folder}")
     return 0
+
+
+def _daily(args: argparse.Namespace, store: DataStore, services: Services) -> int:
+    """The data brought up to date, tomorrow's forecast while its auction is open, and the live
+    record. Once that forecast is there, a run does nothing."""
+    day = open_day(services.now())
+    steps = list(UPDATE)
+    if day is not None:
+        ranges = TREES_ONLY if args.trees_only else CHOSEN_RANGES
+        made = finished(store.root / "forecasts", day, model_names(ranges))
+        if made is not None:
+            print(f"the forecast for {day} is there: {made}")
+            return 0
+        steps.append(
+            f"forecast --day {day} --jobs {args.jobs} --calibration-days {args.calibration_days}"
+            + (" --trees-only" if args.trees_only else "")
+        )
+    if not args.trees_only:
+        _require_pytorch()
+    shared = ["--data-dir", str(store.root), *(["--caps", str(args.caps)] if args.caps else [])]
+    for step in steps:
+        failed = _dispatch(build_parser().parse_args([*shared, *step.split()]), store, services)
+        if failed:
+            return failed
+    if day is None:
+        print("no forecast now: tomorrow's auction has closed, the next can be made from midnight")
+    return _forecasts(store)
 
 
 def _report(args: argparse.Namespace, store: DataStore, services: Services) -> int:
@@ -843,6 +887,7 @@ def _dispatch(args: argparse.Namespace, store: DataStore, services: Services) ->
         "pack": lambda: _pack(args, store),
         "backtest": lambda: _backtest(args, store, services),
         "forecast": lambda: _forecast(args, store, services),
+        "daily": lambda: _daily(args, store, services),
         "report": lambda: _report(args, store, services),
     }
     return commands[args.command]()

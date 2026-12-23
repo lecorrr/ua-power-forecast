@@ -21,6 +21,7 @@ What is inside:
 | Three neural networks in PyTorch | `networks`, `training` |
 | Price ranges with measured coverage, and averaging | `ranges` |
 | The daily forecast, its live record and the client report | `forecast`, `track`, `report` |
+| The timer that makes the forecast every morning | [`ops/`](ops) |
 | The analysis of both years | [`notebooks/`](notebooks) |
 
 ## Data
@@ -43,9 +44,9 @@ libgomp on Linux, which comes with GCC, or `brew install libomp` on macOS.
 
 ```bash
 uv sync --locked --extra neural   # with PyTorch for the neural networks, about 3 GB
+uv run uapf fetch prices      # asks for the ENTSO-E token without showing it
 uv run uapf fetch weather
 uv run uapf fetch rates
-uv run uapf fetch prices      # asks for the ENTSO-E token without showing it
 uv run uapf build
 uv run uapf check
 uv run uapf pack              # data/packs/uapf-data-<time>.tar.gz to share the processed tables
@@ -56,14 +57,18 @@ uv run uapf forecasts         # the forecasts made before their auctions, and ho
 uv run uapf report            # the client report from the newest validation run
 ```
 
+`make data` runs the fetches, the build and the check. To have the forecast made every morning
+without you, see [below](#every-morning-by-itself).
+
 PyTorch is optional. Without `--extra neural`, run `uapf backtest` without `--models all`, which
 leaves the networks out, and `uapf forecast --trees-only`; only the client report needs a run with
 the networks.
 
 To get an ENTSO-E token: register on the Transparency Platform, email transparency@entsoe.eu with
 "RESTful API access" in the subject and your registered address in the body, then generate the
-token under My Account once access is granted. `ENTSOE_API_TOKEN` in the environment is used
-instead of the prompt when set.
+token under My Account once access is granted. `uv run uapf token` asks for it once, tries it and
+saves it in `~/.config/uapf`, readable only by you, so that no command asks again;
+`uv run uapf token --forget` deletes it. `ENTSOE_API_TOKEN` in the environment goes before both.
 
 Fetching is incremental: a month (a year for rates) is downloaded once it has settled and kept
 afterwards; the current month is downloaded again on every run. `--refresh` downloads everything
@@ -92,8 +97,8 @@ Three neural networks, trained again every day with PyTorch, join them on reques
 shape of the field's benchmark network, the whole day in and its 24 prices out; `mlp` forecasts
 one hour at a time, one network for all the hours; and `gru` adds a recurrent layer that reads
 the hours of the day in order. They need `uv sync --extra neural` and no GPU, and each process
-takes about half a gigabyte of memory. When `gbm` and `mlp` both run, the mean of their forecasts
-is scored as well, as `gbm+mlp`.
+takes about 0.6 GB of memory. When `gbm` and `mlp` both run, the mean of their forecasts is scored
+as well, as `gbm+mlp`.
 
 Hours that clear at the maximum price cap are forecast apart, as probabilities: `cap_base_rate`
 is the share of the last 28 days on which the hour did, and `cap_gbm` a LightGBM classifier. They
@@ -130,8 +135,7 @@ point model and range family of each.
 12:00 Kyiv time the day before, bring the data up to date and run it:
 
 ```bash
-uv run uapf fetch prices && uv run uapf fetch weather && uv run uapf fetch rates
-uv run uapf build
+make data
 uv run uapf forecast                     # the day after the last Ukrainian price
 uv run uapf forecast --day 2025-11-20    # a past day again, as it was known at its close
 uv run uapf forecast --trees-only        # without the network, which needs PyTorch
@@ -164,6 +168,26 @@ a replayed day gives exactly the numbers the backtest scored for it.
 `uapf forecasts` keeps the live record. It lists the forecasts that were made before their
 auctions closed and, once the prices are fetched and built, how far each one missed, how far the
 naive forecast did, and how many prices its ranges held. Replays of past days are left out.
+
+### Every morning, by itself
+
+`make daily` does a morning's work: it brings the data up to date and forecasts tomorrow, or does
+nothing when that forecast is there already. On Linux, systemd can do the same every morning:
+
+```bash
+uv run uapf token      # save the ENTSO-E token, once
+make schedule          # install the timer and run it once, to show that it works
+make unschedule        # take it away again
+```
+
+Run `make schedule` again when the checkout has moved or an update has changed `ops/`.
+
+- It tries every half hour from 06:10 to 11:40, Kyiv time, until the forecast is there. A computer
+  that was off or asleep tries as soon as it is back.
+- It runs while you are logged in. `loginctl enable-linger` lets it run without that.
+- When there is still no forecast after 11:00, the desktop says so. `journalctl --user -u
+  uapf-daily` has what every run printed.
+- A run takes a few minutes at low priority and about 2 GB of memory, and is stopped at 4 GB.
 
 ## The client report
 
@@ -299,6 +323,7 @@ data/
   backtests/    one folder per `uapf backtest` run, and the ledger of runs on the test year
   forecasts/    one folder per `uapf forecast`: the hours as CSV and the forecast's record
   reports/      one folder per `uapf report`: report.md, report.html and the charts
+  .lock         held by the command that is changing the data; another one waits for it
 ```
 
 Every file is written to a temporary name and renamed into place, and `uapf check` compares each

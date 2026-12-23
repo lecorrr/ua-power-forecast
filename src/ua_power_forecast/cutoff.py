@@ -56,6 +56,16 @@ def auction_close(day: date) -> pd.Timestamp:
     return pd.Timestamp(local).tz_convert("UTC")
 
 
+def open_day(now: datetime) -> date | None:
+    """The delivery day that can be forecast at `now`: tomorrow in Kyiv, until its auction closes.
+
+    From then to midnight there is none. The day after tomorrow is next, but the weather forecasts
+    it needs, made two days ahead, are not complete before tomorrow.
+    """
+    tomorrow = now.astimezone(KYIV).date() + timedelta(days=1)
+    return tomorrow if now < auction_close(tomorrow) else None
+
+
 def known_at_close(
     column: str, hours: pd.Series, close: pd.Timestamp, *, before_day: bool
 ) -> bool | pd.Series[bool]:

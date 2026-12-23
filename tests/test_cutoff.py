@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pandas as pd
 import pytest
 from helpers import PUBLISHED_FOR_ITS_OWN_DAY, poisoned_after_close
 
-from ua_power_forecast.cutoff import auction_close, information_at
+from ua_power_forecast.contracts import KYIV
+from ua_power_forecast.cutoff import auction_close, information_at, open_day
 from ua_power_forecast.errors import DatasetError
 
 
@@ -21,6 +22,23 @@ from ua_power_forecast.errors import DatasetError
 )
 def test_the_auction_closes_at_noon_kyiv_time_the_day_before(day: date, close: str) -> None:
     assert auction_close(day) == pd.Timestamp(close)
+
+
+@pytest.mark.parametrize(
+    ("time", "day"),
+    [
+        ("00:00", date(2026, 12, 25)),
+        ("11:59", date(2026, 12, 25)),
+        ("12:00", None),
+        ("23:59", None),
+    ],
+)
+def test_tomorrow_can_be_forecast_from_midnight_until_its_auction_closes(
+    time: str, day: date | None
+) -> None:
+    now = datetime.fromisoformat(f"2026-12-24T{time}").replace(tzinfo=KYIV)
+
+    assert open_day(now) == day
 
 
 def test_the_day_itself_shows_only_what_is_known_in_advance(spring: pd.DataFrame) -> None:

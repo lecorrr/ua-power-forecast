@@ -101,6 +101,11 @@ def _models(ranges: Sequence[str]) -> list[Forecaster]:
     return [*quantiles, CAP_FORECASTERS[CAP_CLASSIFIER]]
 
 
+def model_names(ranges: Sequence[str]) -> set[str]:
+    """The names a forecast from these range families has in its record's `models`."""
+    return {model.name for model in _models(ranges)}
+
+
 def chosen_quantiles(ranges: Sequence[str] = CHOSEN_RANGES) -> dict[float, str]:
     """The names in backtest results of the quantiles a forecast is made of: gbm+mlp_q05+cap+cqr
     and so on. The forecast is the one for the median."""

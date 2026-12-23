@@ -1,0 +1,13 @@
+# When `uapf daily` runs: every half hour of the morning, up to the last that leaves it time
+# before the auction closes at 12:00. Once the forecast is there, the other tries end at once.
+
+[Unit]
+Description=Every half hour from 06:10 to 11:40, Kyiv time: tomorrow's electricity prices
+
+[Timer]
+OnCalendar=*-*-* 06..11:10,40:00 Europe/Kyiv
+# A computer that was off or asleep at those times runs it once as soon as it is back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
