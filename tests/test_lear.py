@@ -8,13 +8,14 @@ import pytest
 from helpers import poisoned_after_close
 from sklearn.linear_model import lars_path
 
+from ua_power_forecast import lear
 from ua_power_forecast.backtest import run_backtest
 from ua_power_forecast.baselines import BASELINES
 from ua_power_forecast.cutoff import information_at
 from ua_power_forecast.errors import DatasetError
 from ua_power_forecast.evaluation import summary
 from ua_power_forecast.features import InvariantScaler
-from ua_power_forecast.lear import Lear, fit_lasso_aic, lear_inputs
+from ua_power_forecast.lear import Lear, distinct, fit_lasso_aic, lear_inputs
 
 # The synthetic table has one weather variable, temperature, and Hungary as its neighbour.
 SMALL = Lear(windows=(200,), weather=("temperature_2m",))
@@ -118,6 +119,58 @@ def test_the_penalty_is_the_one_the_papers_code_chose() -> None:
     df = (np.abs(coefs) > np.finfo(float).eps).sum(axis=0)
     criterion = len(y) * mse / (np.var(y) + np.finfo(np.float64).eps) + 2 * df
     assert model.alpha_ == pytest.approx(alphas[np.argmin(criterion)])
+
+
+def test_an_input_that_repeats_an_earlier_one_is_not_distinct() -> None:
+    rng = np.random.default_rng(3)
+    first, second = rng.standard_normal((2, 50))
+    columns = [first, 3 * first - 40, second, -second, first + 1e-3 * second]
+
+    assert distinct(np.column_stack(columns)).tolist() == [True, False, True, False, True]
+    assert distinct(first[:, None]).tolist() == [True]
+
+
+def test_the_fit_without_repeats_is_a_lasso_on_all_the_inputs() -> None:
+    # A cap that rose after 20 days is an input six times, once for every hour of its band. Given
+    # all six, scikit-learn's LARS returns coefficients that are no LASSO solution here: the
+    # conditions below miss by 0.064.
+    rng = np.random.default_rng(157)
+    days = 60
+    raised = (np.arange(days) >= 20).astype(float)
+    others = rng.standard_normal((days, 6)) + 0.6 * rng.standard_normal((days, 1))
+    x = np.column_stack([others, *[raised] * 6])
+    matters = rng.standard_normal(6) * (rng.random(6) < 0.5)
+    y = others @ matters + 0.5 * raised + rng.standard_normal(days)
+
+    kept = distinct(x)
+    model = fit_lasso_aic(x[:, kept], y)
+
+    assert kept.tolist() == [True] * 7 + [False] * 5
+    residual = y - (x[:, kept] @ model.coef_ + model.intercept_)
+    pull = (x - x.mean(axis=0)).T @ residual / days  # no input pulls harder than the penalty,
+    assert np.abs(pull).max() <= model.alpha_ + 1e-9
+    chosen = model.coef_ != 0  # and those in the model exactly as hard
+    np.testing.assert_allclose(np.abs(pull[kept][chosen]), model.alpha_, atol=1e-9)
+
+
+def test_lear_gives_the_solver_no_input_twice(
+    long_history: pd.DataFrame, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evening = long_history["local_hour"].between(17, 22)
+    raised = evening & (long_history["local_date"] >= date(2024, 11, 1))
+    caps = long_history["cap_max_uah"].mask(raised, 15000.0)
+    given = []
+
+    def spy(x: np.ndarray, y: np.ndarray) -> object:
+        given.append(x)
+        return fit_lasso_aic(x, y)
+
+    monkeypatch.setattr(lear, "fit_lasso_aic", spy)
+    SMALL.forecast(information_at(long_history.assign(cap_max_uah=caps), date(2025, 1, 8)))
+
+    assert len(given) == 24
+    for x in given:
+        assert np.abs(np.triu(np.corrcoef(x, rowvar=False), k=1)).max() < 1 - 1e-6
 
 
 def test_a_constant_price_is_forecast_as_that_price() -> None:

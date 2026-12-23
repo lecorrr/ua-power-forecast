@@ -93,6 +93,9 @@
   809.9 for the trees and 802.6 for the network, and its calibrated ranges a pinball loss of 252.0
   against 258.1. The notebook has new sections on the networks and on why averaging these two pays.
 - A run record lists the optional libraries that are installed.
+- LEAR leaves out an input that repeats another. The maximum cap is the same in every hour of a
+  band, and scikit-learn's LARS can end its path early, leave the LASSO's solutions or crash on
+  exact repeats; the first run on the test year crashed on its ninth day. No other model uses it.
 - A backtest stops at the day a model fails and names both. It used to report the failure only
   after every other process had finished its share of the days. A long run logs its progress.
 - `uapf forecasts` keeps the live record: the forecasts made before their auctions closed, and

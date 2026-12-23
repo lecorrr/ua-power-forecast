@@ -163,9 +163,14 @@ Where it differs from the paper, and why:
   Until the forecast archive has a year behind it, both windows hold the same days.
 - Six weekday dummies instead of seven, and holidays instead of days off: with an intercept a
   seventh dummy repeats it, and under martial law "day off" repeats the weekend dummies.
-- LARS warns when inputs are nearly collinear and when its path nears a perfect fit. Both happen
-  far beyond the penalty the AIC picks: it kept at most 24 inputs in the comparison above, and
-  the warnings start past 120. Those two messages are silenced; every other warning still shows.
+- An input that repeats another is left out, as a constant one is. The maximum cap is the same in
+  every hour of a band, so it comes in several times over. To a LASSO that changes nothing, but
+  scikit-learn's LARS loses its way on exact repeats: its path can end early, leave the LASSO's
+  solutions, or crash when two of them reach zero at the same step. Without them its fits agree
+  with coordinate descent at the same penalty to 12 decimals.
+- LARS warns when its path nears a perfect fit. That happens far beyond the penalty the AIC picks:
+  it kept at most 24 inputs in the comparison above, and the warnings start past 120. That message
+  is silenced; every other warning still shows, the one about collinear inputs among them.
 - An input missing on the forecast day takes its median over the window; a day that no window
   can be fitted for gets no forecast, and the scores then leave its hours out for every model.
 
@@ -499,6 +504,9 @@ Written on 23 December 2026, before any model was scored on these days, 1 Decemb
   6. The averaged ranges beat the trees' ranges on the pinball loss.
 - **Nothing is chosen here.** If another model scores best, the daily forecast stays as it is: a
   change would need new days to prove itself, and `uapf forecasts` collects them.
+- **The first attempt stopped before any score.** On 9 December 2025, its ninth day, LEAR's
+  solver crashed on inputs that repeat each other. The fix, described under LEAR, changes LEAR's
+  forecasts of the validation year as well, and nothing else; both years are run again with it.
 - **Known beforehand to differ.** The maximum cap was 15,000 at every hour from 18 January to
   31 March and again from 1 May, where the validation year had a lower one outside the evening;
   November 2026 has no minimum cap; and ENTSO-E has no neighbour prices for 20 November 2026.

@@ -11,9 +11,10 @@ Each clock hour gets its own LASSO regression on the same inputs:
   dummies with Monday as the reference.
 
 Prices and inputs are scaled by their median and MAD and passed through asinh, the paper's
-"invariant" transformation; the penalty is chosen by LARS and the AIC, as the paper's code
-chose it (see `fit_lasso_aic`). The regressions are fitted again every day on the last year and
-on the last two years, and the forecast is the mean of the two.
+"invariant" transformation; an input that is constant in the window or repeats another is left
+out; the penalty is chosen by LARS and the AIC, as the paper's code chose it (see
+`fit_lasso_aic`). The regressions are fitted again every day on the last year and on the last
+two years, and the forecast is the mean of the two.
 
 Where this differs from the paper: the exogenous inputs (the paper used load and renewables
 forecasts, which Ukraine does not publish) and the windows, since the paper's three- and
@@ -47,9 +48,23 @@ PRICE_LAGS = (1, 2, 3, 7)
 # weekend dummies.
 WEEKDAYS = range(1, 7)
 BINARY_INPUTS = ("is_holiday", *(f"weekday_{day}" for day in WEEKDAYS))
-# What LARS says when inputs are collinear and when the path nears a perfect fit, both far
-# from where the AIC picks the penalty; any other convergence warning still shows.
-LARS_NOTICES = ("Regressors in active set degenerate", "Early stopping the lars path")
+# What LARS says when the path nears a perfect fit, far from where the AIC picks the penalty; any
+# other convergence warning still shows.
+LARS_NOTICE = "Early stopping the lars path"
+SAME = 1 - 1e-9  # two inputs correlated this closely, either way, are one input
+
+
+def distinct(x: np.ndarray) -> np.ndarray:
+    """Which columns of `x` do not repeat an earlier one, whatever their level, scale and sign.
+
+    The caps of the hours in one band are the same input several times. That changes nothing for
+    a LASSO, but scikit-learn's LARS loses its way on it: when one repeat replaces another in
+    the active set, the path may end early, so the AIC picks a penalty that is too high, or leave
+    the LASSO's solutions, or crash when two of them reach zero at the same step.
+    """
+    correlation = np.abs(np.atleast_2d(np.corrcoef(x, rowvar=False)))
+    repeats: np.ndarray = np.triu(correlation > SAME, k=1).any(axis=0)
+    return ~repeats
 
 
 def fit_lasso_aic(x: np.ndarray, y: np.ndarray) -> LassoLarsIC:
@@ -145,12 +160,12 @@ class Lear:
         # An input missing on the forecast day takes its median in the window: zero after scaling.
         day_scaled[:, ~binary] = np.nan_to_num(scaler.transform(day_row[:, ~binary]), nan=0.0)
         y_scaled = price_scaler.transform(y)
+        kept = distinct(x_scaled)
         predicted = np.empty((1, len(CLOCK_HOURS)))
         with warnings.catch_warnings():
-            for notice in LARS_NOTICES:
-                warnings.filterwarnings("ignore", message=notice, category=ConvergenceWarning)
+            warnings.filterwarnings("ignore", message=LARS_NOTICE, category=ConvergenceWarning)
             for hour in CLOCK_HOURS:
-                model = fit_lasso_aic(x_scaled, y_scaled[:, hour])
-                predicted[0, hour] = model.predict(day_scaled)[0]  # type: ignore[no-untyped-call]  # scikit-learn is untyped
+                model = fit_lasso_aic(x_scaled[:, kept], y_scaled[:, hour])
+                predicted[0, hour] = model.predict(day_scaled[:, kept])[0]  # type: ignore[no-untyped-call]  # scikit-learn is untyped
         result: np.ndarray = price_scaler.inverse(predicted)[0]
         return result
