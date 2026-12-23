@@ -154,8 +154,9 @@ time       forecast           50% range           90% range  at the cap  max cap
 
 The command saves the hours as CSV, with a record of the data, code and models that made them,
 in `data/forecasts/`. When the prices of the day before, the weather forecasts for the day or
-its maximum cap are missing, it names them and the command that fetches them. On the same
-machine, a replayed day gives exactly the numbers the backtest scored for it.
+its maximum cap are missing, it names them and the command that fetches them; when only some
+hours lack a weather forecast, it says which and forecasts them all the same. On the same machine,
+a replayed day gives exactly the numbers the backtest scored for it.
 
 ## The client report
 

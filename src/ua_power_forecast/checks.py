@@ -19,6 +19,10 @@ from ua_power_forecast.store import DataStore
 MAX_RATE_GAP_DAYS = 5
 MAX_RATE_DAILY_CHANGE = 0.10
 MAX_MISSING_SHARE = 0.01
+# At the end of the weather that the models read, one empty hour matters: those are the days
+# they forecast next.
+MODEL_WEATHER = "forecast_d2"
+LATEST_HOURS = 48
 SHOWN = 3
 
 
@@ -135,19 +139,43 @@ def _empty_values(weather: pd.DataFrame) -> list[Finding]:
             if empty.mean() > MAX_MISSING_SHARE:
                 hours = tuple(series.loc[empty, "time_utc"].sort_values())
                 groups.setdefault((len(series), hours), []).append(str(location))
-        every = frame["location"].nunique()
         for (rows, hours), locations in groups.items():
-            where = (
-                f"all {every} locations"
-                if every > 1 and len(locations) == every
-                else ", ".join(locations)
-            )
             findings.append(
                 Finding(
                     "warning",
                     f"weather {kind} {variable}",
-                    f"{len(hours) / rows:.1%} of values are empty at {where}: "
+                    f"{len(hours) / rows:.1%} of values are empty at {_where(locations, frame)}: "
                     f"{_describe_gaps(pd.DatetimeIndex(hours))}",
+                )
+            )
+    return findings
+
+
+def _where(locations: list[str], frame: pd.DataFrame) -> str:
+    """These locations by name, or as "all N locations" when they are all of the frame's."""
+    every = frame["location"].nunique()
+    if every > 1 and len(locations) == every:
+        return f"all {every} locations"
+    return ", ".join(locations)
+
+
+def _empty_latest_hours(weather: pd.DataFrame) -> list[Finding]:
+    """The models' weather with empty values among its last LATEST_HOURS, however few."""
+    findings: list[Finding] = []
+    for variable, frame in weather.loc[weather["kind"] == MODEL_WEATHER].groupby("variable"):
+        start = frame["time_utc"].max() - pd.Timedelta(hours=LATEST_HOURS)
+        empty = frame.loc[(frame["time_utc"] > start) & frame["value"].isna()]
+        groups: dict[tuple[pd.Timestamp, ...], list[str]] = {}
+        for location, series in empty.groupby("location"):
+            hours = tuple(series["time_utc"].sort_values())
+            groups.setdefault(hours, []).append(str(location))
+        for hours, locations in groups.items():
+            findings.append(
+                Finding(
+                    "warning",
+                    f"weather {MODEL_WEATHER} {variable}",
+                    f"{len(hours)} of the last {LATEST_HOURS} hours are empty at "
+                    f"{_where(locations, frame)}: {_describe_gaps(pd.DatetimeIndex(hours))}",
                 )
             )
     return findings
@@ -173,7 +201,7 @@ def check_weather(weather: pd.DataFrame) -> list[Finding]:
                     f"{len(outside)} values outside {low:g}..{high:g}: {_examples(outside)}",
                 )
             )
-    return findings + _empty_values(weather)
+    return findings + _empty_values(weather) + _empty_latest_hours(weather)
 
 
 def check_weather_rejected(rejected: pd.DataFrame) -> list[Finding]:

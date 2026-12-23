@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -128,6 +129,28 @@ def test_missing_inputs_are_named_with_how_to_get_them(
         forecast_day(no_prices, COMING)
 
 
+def test_a_day_with_some_weather_missing_is_forecast_and_says_so(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    tables: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame],
+) -> None:
+    prices, weather, rates = tables
+    # As in the night before the auction, when the forecasts for the last hours are not out yet.
+    late = weather["time_utc"] >= pd.Timestamp("2025-02-11 20:00", tz="UTC")
+    wind = weather["variable"] == "wind_speed_100m"
+    two_days_ahead = weather["kind"] == "forecast_d2"
+    weather = weather.assign(value=weather["value"].mask(late & wind & two_days_ahead))
+    store = store_with_tables(tmp_path, (prices, weather, rates))
+
+    assert forecast(store, BEFORE_THE_CLOSE, "--trees-only") == 0
+
+    out = capsys.readouterr().out
+    assert "no weather forecast for 22:00 to 23:00: wind_speed_100m\n" in out
+    (folder,) = (store.root / "forecasts").iterdir()
+    record = json.loads((folder / "forecast.json").read_text())
+    assert record["hours_without_weather"] == {"wind_speed_100m": ["22:00", "23:00"]}
+
+
 def test_too_little_history_gives_no_forecast() -> None:
     dataset = synthetic_hourly(date(2025, 1, 1), date(2025, 1, 20))
 
@@ -193,6 +216,7 @@ def test_the_command_forecasts_the_day_after_the_last_price_and_saves_it(
         False,
     )
     assert record["calibrated_on"] == ["2025-02-09", "2025-02-10"]
+    assert record["hours_without_weather"] == {}
     assert record["code"] == PROVENANCE["code"]
     assert record["duration_s"] >= 0
 
@@ -292,7 +316,7 @@ def hand_made(day: date, hours: int) -> DayForecast:
         forecast_uah=3000.0, low_50_uah=2000.0, high_50_uah=4000.0, low_90_uah=1000.0,
         high_90_uah=5000.0, p_max_cap=0.5, max_cap_uah=15000.0, min_cap_uah=10.0,
     )  # fmt: skip
-    return DayForecast(day, table, [day - timedelta(days=1)], TREES_ONLY)
+    return DayForecast(day, table, [day - timedelta(days=1)], TREES_ONLY, {})
 
 
 @pytest.mark.parametrize(
@@ -306,6 +330,24 @@ def test_cap_chances_are_shown_as_whole_percentages(probability: float, shown: s
 
     assert row.split() == ["00:00", "3,000", "2,000", "to", "4,000", "1,000", "to", "5,000",
                            shown, "15,000"]  # fmt: skip
+
+
+def test_variables_without_weather_in_the_same_hours_share_a_line() -> None:
+    evening = ["21:00", "22:00", "23:00"]
+    lacking = {"cloud_cover": evening, "wind_speed_100m": ["03:00", "03:00", "05:00"]}
+    lacking["temperature_2m"] = evening
+    coming = replace(hand_made(COMING, 24), without_weather=lacking)
+
+    lines = forecast_lines(coming, BEFORE_THE_CLOSE)
+
+    assert lines[2:6] == [
+        "no weather forecast for 21:00 to 23:00: cloud_cover, temperature_2m",
+        "no weather forecast for 03:00, 05:00: wind_speed_100m",
+        "to fill that in, fetch the weather and build again before the auction closes",
+        "",
+    ]
+    # Once the auction has closed, there is nothing left to do about it.
+    assert forecast_lines(coming, BEFORE_THE_CLOSE + timedelta(hours=3))[3:6] == [*lines[2:4], ""]
 
 
 def test_the_hours_of_a_clock_change_day_carry_their_zone() -> None:

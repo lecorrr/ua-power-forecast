@@ -657,6 +657,7 @@ def _forecast(args: argparse.Namespace, store: DataStore, services: Services) ->
         "last_price_day": last_price_day,
         "calibration_days": args.calibration_days,
         "calibrated_on": forecast.calibrated_on,
+        "hours_without_weather": forecast.without_weather,
         "models": forecast.models,
         "jobs": args.jobs,
         "data_manifest_sha256": hashlib.sha256(store.manifest_path.read_bytes()).hexdigest(),

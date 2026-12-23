@@ -355,7 +355,10 @@ Ukrainian price:
 - **What it refuses.** Without the Ukrainian prices of the day before, a two-day-ahead forecast
   for each weather variable or the day's maximum cap, it stops and names each gap with the
   command that fills it. Other gaps, such as a missing neighbour price, are left to the models,
-  as the backtest leaves them.
+  as the backtest leaves them. When only some hours lack a weather forecast, as they could in the
+  night before the auction, the forecast is made, names those hours and keeps them in its record;
+  `uapf check` reports any empty hour among the last 48 of the weather the models read, which its
+  rule for the whole series (1% empty) would pass over.
 - **The chosen models.** The mean of the trees' and the network's quantiles, cap-aware and
   calibrated (`gbm+mlp+cap+cqr`), and the cap classifier. The forecast is the median of those
   ranges rather than `gbm+mlp+cap`: on the validation year the two scored the same (an MAE of

@@ -161,6 +161,23 @@ def test_a_gap_at_every_location_names_them_all_at_once() -> None:
     assert "of values are empty at all 2 locations" in finding.message
 
 
+def test_empty_latest_hours_of_the_models_weather_are_reported_however_few() -> None:
+    # Positions 198 and 199 are the last two hours of 200; 100 is long past and one in 200.
+    kyiv, lviv = wind("kyiv", [100, 198, 199]), wind("lviv", [198, 199])
+    frame = pd.concat([kyiv, lviv], ignore_index=True)
+
+    day_ahead = checks.check_weather(frame.assign(value=frame["value"].where(frame.index != 100)))
+    two_days_ahead = checks.check_weather(frame.assign(kind="forecast_d2"))
+
+    assert not [f for f in day_ahead if "of the last" in f.message]  # not what the models read
+    (latest,) = [f for f in two_days_ahead if "of the last" in f.message]
+    assert (latest.level, latest.area) == ("warning", "weather forecast_d2 wind_speed_100m")
+    assert latest.message == (
+        "2 of the last 48 hours are empty at all 2 locations: 1 gap, 2026-03-09 06:00 to 07:00 "
+        "(2 h) UTC"
+    )
+
+
 def test_rejected_weather_values_are_warnings_naming_value_and_hour() -> None:
     rejected = pd.DataFrame(
         {

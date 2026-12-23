@@ -87,6 +87,7 @@ class DayForecast:
     hours: pd.DataFrame
     calibrated_on: list[date]  # the earlier days whose misses calibrated the ranges
     ranges: tuple[str, ...]  # the range families it is the mean of
+    without_weather: dict[str, list[str]]  # what `hours_without_weather` found
 
     @property
     def models(self) -> dict[str, str]:
@@ -133,6 +134,20 @@ def missing_inputs(dataset: pd.DataFrame, day: date, today: date | None = None) 
     if hours["cap_max_uah"].isna().any():
         missing.append(f"the maximum price cap of {day} (a rule in the caps table, or `--caps`)")
     return missing
+
+
+def hours_without_weather(dataset: pd.DataFrame, day: date) -> dict[str, list[str]]:
+    """The hours of `day`, in Kyiv time, that lack a weather forecast made two days ahead, by
+    weather variable. The models forecast such an hour all the same, as they do in the backtest,
+    but know less about it."""
+    hours = dataset.loc[dataset["local_date"] == day]
+    clock = hours["local_hour"].map("{:02d}:00".format)
+    gaps = {
+        column.removesuffix(WEATHER_FORECAST_SUFFIX): list(clock[hours[column].isna()])
+        for column in dataset.columns
+        if column.endswith(WEATHER_FORECAST_SUFFIX)
+    }
+    return {variable: missing for variable, missing in gaps.items() if missing}
 
 
 def require_inputs(dataset: pd.DataFrame, day: date, today: date | None = None) -> None:
@@ -188,7 +203,7 @@ def forecast_day(
             f"complete days of history, and the ranges at least {calibration_days / 2:g} "
             "earlier days with prices to calibrate on"
         )
-    return DayForecast(day, hours, earlier, ranges)
+    return DayForecast(day, hours, earlier, ranges, hours_without_weather(dataset, day))
 
 
 def chance_text(probability: float) -> str:
@@ -196,6 +211,33 @@ def chance_text(probability: float) -> str:
     if probability < 0.005:
         return "<1%"
     return ">99%" if probability > 0.995 else f"{probability:.0%}"
+
+
+def _spans(hours: Sequence[str]) -> str:
+    """Clock hours in order, with those that follow each other as one span."""
+    spans: list[list[str]] = []
+    for hour in hours:
+        if spans and int(hour[:2]) - int(spans[-1][-1][:2]) <= 1:  # 03:00 repeats in October
+            spans[-1].append(hour)
+        else:
+            spans.append([hour])
+    return ", ".join(
+        span[0] if span[0] == span[-1] else f"{span[0]} to {span[-1]}" for span in spans
+    )
+
+
+def _weather_lines(without_weather: dict[str, list[str]], *, replay: bool) -> list[str]:
+    """What the forecast had to do without, and how to get it while there is still time."""
+    by_hours: dict[tuple[str, ...], list[str]] = {}
+    for variable, hours in without_weather.items():
+        by_hours.setdefault(tuple(hours), []).append(variable)
+    lines = [
+        f"no weather forecast for {_spans(hours)}: {', '.join(variables)}"
+        for hours, variables in by_hours.items()
+    ]
+    if lines and not replay:
+        lines.append("to fill that in, fetch the weather and build again before the auction closes")
+    return lines
 
 
 def forecast_lines(forecast: DayForecast, now: datetime) -> list[str]:
@@ -215,6 +257,7 @@ def forecast_lines(forecast: DayForecast, now: datetime) -> list[str]:
     lines += [
         f"from {source}, with ranges calibrated on the misses of "
         f"{len(forecast.calibrated_on)} earlier days; prices in UAH/MWh",
+        *_weather_lines(forecast.without_weather, replay=replay),
         "",
         f"{'time':<10}{'forecast':>9}{'50% range':>20}{'90% range':>20}"
         f"{'at the cap':>12}{'max cap':>9}",
