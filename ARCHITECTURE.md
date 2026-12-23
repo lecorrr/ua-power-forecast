@@ -173,8 +173,9 @@ Where it differs from the paper, and why:
   solutions, or crash when two of them reach zero at the same step
   ([scikit-learn issue 9603](https://github.com/scikit-learn/scikit-learn/issues/9603)). Without
   them its fits agree with coordinate descent at the same penalty to 12 decimals. Before this was
-  found, it had bent LEAR's forecasts on 104 days of the validation year without a word, by up to
-  1,199 UAH/MWh in an hour; over the year its MAE moved only from 951.9 to 951.5.
+  found, it had bent LEAR's forecasts on 104 days of the validation year, by up to 1,199 UAH/MWh in
+  an hour; over the year its MAE moved only from 951.9 to 951.5. LARS does warn when it drops a
+  repeated input, but that warning had been silenced here as harmless. It no longer is.
 - LARS warns when its path nears a perfect fit. That happens far beyond the penalty the AIC picks:
   it kept at most 24 inputs in the comparison above, and the warnings start past 120. That message
   is silenced; every other warning still shows, the one about collinear inputs among them.
