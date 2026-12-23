@@ -166,6 +166,24 @@ def test_a_test_year_report_drops_the_caveat_of_the_validation_year(facts: Facts
     assert "the year the models were chosen on" not in text
 
 
+@pytest.mark.parametrize(("miss", "said"), [(380, True), (420, False)])
+def test_yesterdays_price_is_named_when_it_beat_the_benchmark(miss: float, said: bool) -> None:
+    run = hand_made_run()
+    first = run.drop_duplicates("hour_utc")
+    yesterday = first.assign(model="naive_d1", forecast=first["actual"] + miss)
+
+    facts = report_facts(pd.concat([run, yesterday]), RECORD, run=RUN)
+    text = text_of(report_blocks(facts, date(2026, 12, 22)))
+
+    assert facts.yesterday_mae == pytest.approx(miss)
+    sentence = (
+        "Repeating yesterday's price on every day did better than the benchmark here (380). The "
+        "forecast's average miss was 11% less than that."
+    )
+    assert (sentence in text) == said
+    assert ("yesterday's price" in text) == said
+
+
 def test_ranges_that_keep_their_claim_are_said_to(facts: Facts) -> None:
     hours = facts.hours.copy()
     price = hours["price_uah"]

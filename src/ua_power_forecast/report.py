@@ -33,6 +33,7 @@ from ua_power_forecast.models import CAP_CLASSIFIER
 from ua_power_forecast.store import save_folder
 
 BENCHMARK = "naive"
+YESTERDAY = "naive_d1"  # the other simple rule: repeat yesterday's price, whatever the day
 REQUIRED = (BENCHMARK, CAP_CLASSIFIER, CHOSEN_FAMILY)  # what a run must have scored
 BIG_MISSES = (2000, 3000)  # UAH/MWh
 # How far a range's share of hours may stray from its claim and still be said to keep it.
@@ -96,6 +97,7 @@ class Facts:
     last_day: date
     hours: pd.DataFrame  # one row per hour: price, caps, the forecast columns, benchmark, chance
     p_value: float
+    yesterday_mae: float | None  # of YESTERDAY in the same hours, if the run scored it
     months: pd.DataFrame  # forecast_mae, benchmark_mae, held_50, held_90 by month
     cap_chance: tuple[float, float] | None  # cleared at the cap: chance of 90% or more, under 10%
     calibration_days: int | None
@@ -144,6 +146,12 @@ def _hours(forecasts: pd.DataFrame) -> pd.DataFrame:
     return table.dropna(subset=["price_uah", "benchmark_uah", *QUANTILE_COLUMNS])
 
 
+def _yesterday_mae(forecasts: pd.DataFrame, hours: pd.DataFrame) -> float | None:
+    repeated = forecasts.loc[forecasts["model"] == YESTERDAY].set_index("hour_utc")["forecast"]
+    misses = (repeated.reindex(hours.index) - hours["price_uah"]).abs()
+    return None if misses.isna().any() else float(misses.mean())
+
+
 def last_full_week(first: date, last: date) -> date | None:
     """The Monday of the last Monday-to-Sunday week from `first` to `last`, if there is one."""
     monday = last - timedelta(days=(last.weekday() + 1) % 7 + 6)
@@ -186,6 +194,7 @@ def report_facts(
         last_day=last_day,
         hours=hours,
         p_value=diebold_mariano(forecasts, BENCHMARK, chosen_quantiles()[0.5]),
+        yesterday_mae=_yesterday_mae(forecasts, hours),
         months=pd.DataFrame(),
         cap_chance=_cap_chance(record),
         calibration_days=calibration if isinstance(calibration, int) else None,
@@ -242,6 +251,18 @@ def _held_sentence(facts: Facts) -> str:
     return f"{lead} the 90% range in {held_90:.1%} of the hours, the 50% range in {held_50:.1%}."
 
 
+def _against_yesterday(facts: Facts, mae: float, benchmark: float) -> list[str]:
+    """A line on the other simple rule, when it did better than the benchmark: a reader who
+    thinks of it should not have to ask."""
+    if facts.yesterday_mae is None or facts.yesterday_mae >= benchmark:
+        return []
+    return [
+        "Repeating yesterday's price on every day did better than the benchmark here "
+        f"({_uah(facts.yesterday_mae)}). The forecast's average miss was "
+        f"{_compared(mae, facts.yesterday_mae)} that."
+    ]
+
+
 def _summary(facts: Facts) -> list[Block]:
     misses = facts.misses
     mae, benchmark = misses["forecast"].mean(), misses["benchmark"].mean()
@@ -256,6 +277,7 @@ def _summary(facts: Facts) -> list[Block]:
         f"average, {_compared(mae, benchmark)} the benchmark of repeating an earlier day's "
         f"price ({_uah(benchmark)}), and was closer on "
         f"{(days['forecast'] < days['benchmark']).mean():.0%} of the days.",
+        *_against_yesterday(facts, mae, benchmark),
         f"It missed by more than {_uah(BIG_MISSES[0])} UAH/MWh in {big[0]:.1%} of the hours, "
         f"against {big_benchmark[0]:.1%} for the benchmark.",
         _held_sentence(facts),
