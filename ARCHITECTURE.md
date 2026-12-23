@@ -475,6 +475,33 @@ cap, the L2 experiment, the August raise, the reliability of the cap probabiliti
 recalibration test, the SHAP summary, the networks, the averages and the price ranges, computed
 with `analysis` from the saved run.
 
+## The rules for the test year
+
+Written on 23 December 2026, before any model was scored on these days, 1 December 2025 to
+30 November 2026.
+
+- **Everything is frozen.** The models, their settings, the chosen forecast and the scores are the
+  ones the validation year ended with. A bug that the run brings to light is fixed and reported
+  with the numbers before and after.
+- **One run, every model:** `uapf backtest --period test --models all`. Each of them is reported,
+  whatever it scores.
+- **The result** is the MAE of the forecast that `uapf forecast` makes, the median of
+  `gbm+mlp+cap+cqr`, against `naive`, with its rMAE and Diebold-Mariano p-value. On the
+  validation year it was 791.5 against 939.1, an rMAE of 0.843.
+- **What the validation year claimed,** and this year confirms or does not (at p < 0.05):
+  1. The average (`gbm+mlp+cap`) beats both the trees and the network on their own.
+  2. Knowing the caps improves every fitted model.
+  3. LEAR does not beat the naive forecast.
+  4. `cap_gbm` beats the base rate at forecasting which hours clear at the cap.
+  5. The calibrated ranges hold what they claim, to within 3 points: 47% to 53% of the prices in
+     the 50% range and 87% to 93% in the 90% range.
+  6. The averaged ranges beat the trees' ranges on the pinball loss.
+- **Nothing is chosen here.** If another model scores best, the daily forecast stays as it is: a
+  change would need new days to prove itself, and `uapf forecasts` collects them.
+- **Known beforehand to differ.** The maximum cap was 15,000 at every hour from 18 January to
+  31 March and again from 1 May, where the validation year had a lower one outside the evening;
+  November 2026 has no minimum cap; and ENTSO-E has no neighbour prices for 20 November 2026.
+
 ## Open questions
 
 - Whether ENTSO-E's Ukrainian prices are complete. Its website shows UA_IPS prices hourly in
