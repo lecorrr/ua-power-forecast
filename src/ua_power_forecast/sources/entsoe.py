@@ -52,7 +52,10 @@ class DayAheadClient(Protocol):
 
 def make_client(token: str, session: requests.Session | None = None) -> EntsoeRawClient:
     if not token.strip():
-        raise ConfigError("the ENTSO-E token is empty; set ENTSOE_API_TOKEN or enter it when asked")
+        raise ConfigError(
+            "the ENTSO-E token is empty: save one with `uapf token`, set ENTSOE_API_TOKEN or enter "
+            "it when asked"
+        )
     return EntsoeRawClient(
         api_key=token.strip(), session=session, retry_count=3, retry_delay=10, timeout=60
     )
@@ -86,6 +89,11 @@ def download_month(
             return NO_DATA
         except requests.HTTPError as error:
             status = error.response.status_code if error.response is not None else None
+            if status == 401:
+                raise SourceError(
+                    "ENTSO-E does not accept the token (HTTP 401): make a new one under My Account "
+                    "on its site and save it with `uapf token`"
+                ) from None
             if status not in ENTSOE_RETRY_STATUSES or attempt == policy.attempts:
                 raise SourceError(f"ENTSO-E prices for {zone} {month:%Y-%m}: {error}") from None
             reason = f"answered HTTP {status}"

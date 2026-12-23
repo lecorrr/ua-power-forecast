@@ -14,6 +14,13 @@ from ua_power_forecast.networks import training_module
 from ua_power_forecast.store import DataStore
 
 
+@pytest.fixture(autouse=True)
+def no_token_of_this_machine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Keeps every test away from a token saved or set on the machine it runs on."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "settings"))
+    monkeypatch.delenv("ENTSOE_API_TOKEN", raising=False)
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> DataStore:
     return DataStore(tmp_path / "data", clock=lambda: FIXED_NOW)

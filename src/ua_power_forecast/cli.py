@@ -10,6 +10,7 @@ import os
 import sys
 import time
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -39,6 +40,7 @@ from ua_power_forecast.contracts import (
     RATE_HISTORY_START,
     TARGET_ZONE,
 )
+from ua_power_forecast.credentials import save_token, saved_token, token_file
 from ua_power_forecast.cutoff import auction_close
 from ua_power_forecast.dataset import build_dataset
 from ua_power_forecast.errors import ConfigError, UapfError
@@ -73,7 +75,7 @@ from ua_power_forecast.models import (
     RANGE_FAMILIES,
 )
 from ua_power_forecast.networks import training_module
-from ua_power_forecast.periods import Period
+from ua_power_forecast.periods import Period, first_of_month
 from ua_power_forecast.ranges import (
     CALIBRATED_SUFFIX,
     CALIBRATION_DAYS,
@@ -92,6 +94,31 @@ from ua_power_forecast.track import live_forecasts, overall
 log = logging.getLogger("ua_power_forecast")
 TOKEN_VARIABLE = "ENTSOE_API_TOKEN"  # noqa: S105 (the name of a variable)
 TABLES = ("prices", "weather", "weather_rejected", "rates", "hourly")
+WRITERS = ("fetch", "build")  # the commands that change the data and so take turns
+# A forecast fits 29 days. More processes than this would save seconds and take 0.6 GB each.
+FORECAST_JOBS = 4
+
+
+def kyiv_today() -> date:
+    return datetime.now(KYIV).date()
+
+
+def ask_token() -> str:
+    """The token as the user types it, unseen."""
+    if not sys.stdin.isatty():
+        raise ConfigError(
+            f"there is no ENTSO-E token: save it once with `uapf token`, or set {TOKEN_VARIABLE}"
+        )
+    try:
+        return getpass.getpass("ENTSO-E security token (not shown): ")
+    except EOFError:
+        raise ConfigError("no token was entered") from None
+
+
+def find_token() -> str:
+    """The token from the environment, else the one saved on this machine, else a typed one."""
+    given = os.environ.get(TOKEN_VARIABLE, "").strip()
+    return given or saved_token(token_file()) or ask_token()
 
 
 @dataclass
@@ -102,26 +129,9 @@ class Services:
     session: Callable[[], requests.Session]
     entsoe_client: Callable[[str], entsoe.DayAheadClient]
     token: Callable[[], str]
+    ask_token: Callable[[], str] = ask_token
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
     provenance: Callable[[], dict[str, object]] = records.provenance
-
-
-def kyiv_today() -> date:
-    return datetime.now(KYIV).date()
-
-
-def ask_token() -> str:
-    token = os.environ.get(TOKEN_VARIABLE, "")
-    if token.strip():
-        return token
-    if not sys.stdin.isatty():
-        raise ConfigError(
-            f"set {TOKEN_VARIABLE} or run the command in a terminal to be asked for the token"
-        )
-    try:
-        return getpass.getpass("ENTSO-E security token (not shown): ")
-    except EOFError:
-        raise ConfigError("no token was entered") from None
 
 
 def default_services() -> Services:
@@ -129,7 +139,7 @@ def default_services() -> Services:
         today=kyiv_today,
         session=requests.Session,
         entsoe_client=entsoe.make_client,
-        token=ask_token,
+        token=find_token,
     )
 
 
@@ -214,6 +224,12 @@ def build_parser() -> argparse.ArgumentParser:
                 help=f"comma-separated zones (default {','.join(PRICE_ZONES)})",
             )
 
+    token = commands.add_parser(
+        "token",
+        help="save the ENTSO-E token on this machine, for runs with nobody there to type it",
+    )
+    token.add_argument("--forget", action="store_true", help="delete the saved token instead")
+
     commands.add_parser("build", help="turn the downloads into the processed tables")
     commands.add_parser("check", help="check files, tables and their contents")
     commands.add_parser("runs", help="list the saved backtest runs, newest first")
@@ -244,7 +260,8 @@ def build_parser() -> argparse.ArgumentParser:
             f"is also scored calibrated, as <name>{CALIBRATED_SUFFIX}"
         ),
     )
-    _add_run_options(backtest, "the fitted range families also forecast")
+    cores = os.process_cpu_count() or 1
+    _add_run_options(backtest, "the fitted range families also forecast", cores, "one per CPU core")
     forecast = commands.add_parser(
         "forecast", help="forecast the next delivery day with the chosen models, or replay one"
     )
@@ -259,7 +276,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="forecast with the trees alone, without the network, which needs PyTorch",
     )
-    _add_run_options(forecast, "the models also forecast")
+    _add_run_options(
+        forecast,
+        "the models also forecast",
+        min(FORECAST_JOBS, cores),
+        f"{FORECAST_JOBS}, or one per CPU core if there are fewer",
+    )
     commands.add_parser(
         "forecasts",
         help="list the forecasts made before their auctions closed, and how they did",
@@ -288,7 +310,9 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _add_run_options(command: argparse.ArgumentParser, warm_up: str) -> None:
+def _add_run_options(
+    command: argparse.ArgumentParser, warm_up: str, jobs: int, jobs_text: str
+) -> None:
     command.add_argument(
         "--calibration-days",
         type=_at_least_one("calibration days"),
@@ -301,9 +325,28 @@ def _add_run_options(command: argparse.ArgumentParser, warm_up: str) -> None:
     command.add_argument(
         "--jobs",
         type=_at_least_one("jobs"),
-        default=os.process_cpu_count() or 1,
-        help="processes to split the days across (default: one per CPU core)",
+        default=jobs,
+        help=(
+            "processes to split the days across, each with about 0.6 GB of memory when a network "
+            f"is trained (default: {jobs_text})"
+        ),
     )
+
+
+def _token(args: argparse.Namespace, services: Services) -> int:
+    path = token_file()
+    if args.forget:
+        existed = path.exists()
+        path.unlink(missing_ok=True)
+        print(f"deleted {path}" if existed else f"there is no saved token: {path} does not exist")
+        return 0
+    token = services.ask_token().strip()
+    client = services.entsoe_client(token)
+    log.info("trying it on this month's prices")
+    entsoe.download_month(client, TARGET_ZONE, first_of_month(services.today()))
+    save_token(token, path)
+    print(f"ENTSO-E accepts the token; it is saved in {path}, readable only by you")
+    return 0
 
 
 def _fetch(args: argparse.Namespace, store: DataStore, services: Services) -> int:
@@ -789,13 +832,9 @@ def _forecasts(store: DataStore) -> int:
     return 0
 
 
-def run(argv: Sequence[str] | None = None, services: Services | None = None) -> int:
-    args = build_parser().parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
-    store = DataStore(args.data_dir.resolve())
-    log.info("data folder: %s", store.root)
-    services = services or default_services()
+def _dispatch(args: argparse.Namespace, store: DataStore, services: Services) -> int:
     commands: dict[str, Callable[[], int]] = {
+        "token": lambda: _token(args, services),
         "fetch": lambda: _fetch(args, store, services),
         "build": lambda: _build(args, store),
         "check": lambda: _check(store),
@@ -806,8 +845,19 @@ def run(argv: Sequence[str] | None = None, services: Services | None = None) -> 
         "forecast": lambda: _forecast(args, store, services),
         "report": lambda: _report(args, store, services),
     }
+    return commands[args.command]()
+
+
+def run(argv: Sequence[str] | None = None, services: Services | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    store = DataStore(args.data_dir.resolve())
+    if args.command != "token":
+        log.info("data folder: %s", store.root)
+    services = services or default_services()
     try:
-        return commands[args.command]()
+        with store.lock() if args.command in WRITERS else nullcontext():
+            return _dispatch(args, store, services)
     except UapfError as error:
         notes = getattr(error, "__notes__", [])  # such as the model and the day that failed
         print("uapf:", "; ".join([str(error), *notes]), file=sys.stderr)

@@ -309,16 +309,36 @@ def test_the_real_client_reads_documents_and_the_no_data_answer() -> None:
     assert "periodStart=202603010000" in sent
 
 
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        ({"status": 401, "body": "Unauthorized"}, "does not accept the token (HTTP 401)"),
+        ({"status": 400, "body": "Bad request"}, "400 Client Error"),
+        # What requests says when it cannot connect, the address with the token in it included.
+        (
+            {"body": requests.ConnectionError(f"exceeded with url: /api?securityToken={TOKEN}")},
+            "no answer after 4 tries",
+        ),
+    ],
+    ids=["refused", "http error", "no connection"],
+)
 @responses.activate
-def test_a_refused_token_never_appears_in_the_error(sleep: SleepLog) -> None:
-    responses.get("https://web-api.tp.entsoe.eu/api", status=401, body="Unauthorized")
+def test_the_token_never_appears_in_an_error(
+    sleep: SleepLog,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    answer: dict[str, object],
+    message: str,
+) -> None:
+    monkeypatch.setattr("entsoe.decorators.sleep", sleep)
+    responses.get("https://web-api.tp.entsoe.eu/api", **answer)
     client = entsoe.make_client(TOKEN, session=requests.Session())
 
     with pytest.raises(SourceError) as caught:
         entsoe.download_month(client, "UA_IPS", date(2026, 3, 1), sleep=sleep)
 
-    assert "401" in str(caught.value)
-    assert TOKEN not in str(caught.value)
+    assert message in str(caught.value)
+    assert TOKEN not in str(caught.value) + caplog.text
 
 
 def test_a_document_with_a_broken_period_is_an_error() -> None:

@@ -3,19 +3,23 @@
 Raw files are kept exactly as the source sent them, so processing can be redone and checked
 without downloading again. Every write goes to a temporary file first and is renamed into place,
 and the manifest records each file's SHA-256, so a file cut short by a power failure is caught
-by `uapf check` instead of being read as data.
+by `uapf check` instead of being read as data. Commands that write take turns: `lock` makes the
+second one wait.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import shutil
 import tarfile
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +27,8 @@ from pathlib import Path
 import pandas as pd
 
 from ua_power_forecast.errors import StoreError
+
+log = logging.getLogger(__name__)
 
 MANIFEST_VERSION = 1
 _KEY_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
@@ -85,6 +91,23 @@ class DataStore:
         self.packs_dir = root / "packs"
         self.manifest_path = root / "manifest.json"
         self._clock = clock
+
+    # -- taking turns -------------------------------------------------------------------
+
+    @contextmanager
+    def lock(self) -> Iterator[None]:
+        """Held by a command for as long as it writes. Each write reads the manifest, adds its file
+        and saves it, so two commands at once, such as the morning run and `make data` typed by
+        hand, would lose each other's entries: the second waits here until the first is done, and
+        however that ends, the system lets go of the lock."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        with (self.root / ".lock").open("w") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log.info("another uapf command is writing to this folder; waiting for it")
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
 
     # -- manifest -----------------------------------------------------------------------
 

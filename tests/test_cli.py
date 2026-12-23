@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import re
 import tarfile
@@ -14,6 +15,7 @@ from entsoe.exceptions import NoMatchingDataError
 from helpers import fixture_bytes
 
 from ua_power_forecast import cli
+from ua_power_forecast.credentials import save_token, saved_token, token_file
 from ua_power_forecast.errors import ConfigError
 from ua_power_forecast.sources import entsoe
 from ua_power_forecast.store import DataStore
@@ -150,23 +152,25 @@ def test_errors_go_to_stderr_with_exit_code_1(
     )
 
 
-def test_a_missing_token_without_a_terminal_is_explained(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(cli.TOKEN_VARIABLE, raising=False)
-    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
-
-    with pytest.raises(ConfigError, match="set ENTSOE_API_TOKEN"):
-        cli.ask_token()
-
-    monkeypatch.setenv(cli.TOKEN_VARIABLE, "from-env")
-    assert cli.ask_token() == "from-env"
-
-
-def test_the_token_is_asked_for_without_echo_in_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(cli.TOKEN_VARIABLE, raising=False)
+def test_the_token_comes_from_the_environment_the_saved_one_or_the_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     monkeypatch.setattr("getpass.getpass", lambda prompt: "typed")
+    assert cli.find_token() == "typed"
 
-    assert cli.ask_token() == "typed"
+    save_token("saved", token_file())
+    assert cli.find_token() == "saved"
+
+    monkeypatch.setenv(cli.TOKEN_VARIABLE, " set ")
+    assert cli.find_token() == "set"
+
+
+def test_a_missing_token_without_a_terminal_is_explained(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+
+    with pytest.raises(ConfigError, match="save it once with `uapf token`, or set ENTSOE_API_TOKE"):
+        cli.find_token()
 
 
 def test_ending_the_token_prompt_without_a_token_is_explained(
@@ -175,12 +179,89 @@ def test_ending_the_token_prompt_without_a_token_is_explained(
     def end_of_input(prompt: str) -> str:
         raise EOFError
 
-    monkeypatch.delenv(cli.TOKEN_VARIABLE, raising=False)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     monkeypatch.setattr("getpass.getpass", end_of_input)
 
     with pytest.raises(ConfigError, match="no token was entered"):
-        cli.ask_token()
+        cli.find_token()
+
+
+def test_a_token_that_entsoe_accepts_is_saved_and_can_be_forgotten(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fakes = services()
+    fakes.ask_token = lambda: " a-new-token\n"
+
+    assert run(tmp_path / "data", "token", fakes=fakes) == 0
+    assert saved_token(token_file()) == "a-new-token"
+    out = capsys.readouterr().out
+    assert (
+        out == f"ENTSO-E accepts the token; it is saved in {token_file()}, readable only by you\n"
+    )
+
+    assert run(tmp_path / "data", "token", "--forget", fakes=fakes) == 0
+    assert run(tmp_path / "data", "token", "--forget", fakes=fakes) == 0
+    assert not token_file().exists()
+    assert capsys.readouterr().out == (
+        f"deleted {token_file()}\nthere is no saved token: {token_file()} does not exist\n"
+    )
+    assert not (tmp_path / "data").exists()
+
+
+def test_a_token_that_entsoe_refuses_is_not_saved(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Refusing(FakeEntsoe):
+        def query_day_ahead_prices(
+            self, country_code: str, start: pd.Timestamp, end: pd.Timestamp
+        ) -> str:
+            response = requests.Response()
+            response.status_code = 401
+            raise requests.HTTPError("401 Client Error", response=response)
+
+    save_token("the-one-that-worked", token_file())
+    fakes = services()
+    fakes.entsoe_client = Refusing
+    fakes.ask_token = lambda: "a-wrong-token"
+
+    assert run(tmp_path / "data", "token", fakes=fakes) == 1
+
+    assert saved_token(token_file()) == "the-one-that-worked"
+    printed = "".join(capsys.readouterr())
+    assert "ENTSO-E does not accept the token" in printed
+    assert "a-wrong-token" not in printed
+
+
+@pytest.mark.parametrize(
+    ("command", "waits"),
+    [
+        (["fetch", "prices"], True),
+        (["build"], True),
+        (["check"], False),
+        (["forecast"], False),
+        (["backtest"], False),
+    ],
+)
+def test_the_commands_that_write_the_data_take_turns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str], waits: bool
+) -> None:
+    held: list[bool] = []
+
+    def look(*_: object) -> int:
+        with (tmp_path / "data" / ".lock").open("w") as another:
+            try:
+                fcntl.flock(another, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(True)
+            else:
+                held.append(False)
+        return 0
+
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(cli, "_dispatch", look)
+
+    assert run(tmp_path / "data", *command) == 0
+    assert held == [waits]
 
 
 def test_cancelling_prints_one_line_and_exits_130(

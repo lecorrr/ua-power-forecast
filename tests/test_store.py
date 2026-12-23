@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import tarfile
+import threading
 
 import pandas as pd
 import pytest
@@ -30,6 +31,41 @@ def test_raw_keys_lists_one_folder_in_order(store: DataStore) -> None:
         "entsoe/UA_IPS/2026-01.xml",
         "entsoe/UA_IPS/2026-02.xml",
     ]
+
+
+def test_a_second_writer_waits_until_the_first_is_done(
+    store: DataStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting = threading.Event()
+    monkeypatch.setattr("ua_power_forecast.store.log.info", lambda *_: waiting.set())
+    order: list[str] = []
+
+    def second() -> None:
+        with DataStore(store.root).lock():
+            order.append("second")
+
+    thread = threading.Thread(target=second)
+    with store.lock():
+        thread.start()
+        assert waiting.wait(timeout=30)
+        order.append("first")
+    thread.join(timeout=30)
+
+    assert order == ["first", "second"]
+
+
+def test_a_writer_that_fails_leaves_the_folder_to_the_next(
+    store: DataStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waited: list[str] = []
+    monkeypatch.setattr("ua_power_forecast.store.log.info", waited.append)
+
+    with pytest.raises(StoreError, match="empty download"), store.lock():
+        store.write_raw("entsoe/UA_IPS/2026-03.xml", b"", "entsoe", {})
+    with store.lock():
+        pass
+
+    assert waited == []
 
 
 def test_empty_download_is_refused(store: DataStore) -> None:
