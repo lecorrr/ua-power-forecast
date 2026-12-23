@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.1.0 - 2026-12-23
+
+The forecast can make itself every morning, so that the live record grows day by day.
+
+- `uapf daily` brings the data up to date and forecasts tomorrow, unless that forecast is there
+  already or the auction has closed. It can be started any number of times. `make daily` runs it by
+  hand.
+- `make schedule` has systemd start it every half hour of the morning until the forecast is there,
+  with a limit on its memory and a notice on the desktop when the forecast is still missing after
+  11:00; `make unschedule` takes the timer away. The units are in `ops/`.
+- `uapf token` tries the ENTSO-E token and saves it, readable only by its owner, so that no command
+  asks for it again.
+- `uapf forecast` starts four processes at most unless `--jobs` says otherwise. It used to start one
+  per core, which comes to about 15 GB of memory on a machine with 24.
+- Commands that change the data wait for each other.
+- A token that ENTSO-E refuses is named as the reason, with what to do about it.
+- `make data` fetches the prices first: they need the token and come from the source that fails
+  most often.
+- ARCHITECTURE.md says that scikit-learn did warn of the repeated inputs that bent LEAR's fits, and
+  that the warning had been silenced here.
+
 ## 1.0.0 - 2026-12-23
 
 The forecasting half of the project: the models, the price ranges, the daily forecast and the
